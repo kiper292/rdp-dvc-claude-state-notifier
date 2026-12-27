@@ -1,10 +1,80 @@
 // The main PC side of the Claude notifier: turns lines from the RDP channel into phone messages.
+// mstsc starts plugin.exe through COM when it connects. By hand:
+//   plugin.exe register <topic> [server]
+//   plugin.exe unregister
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
+using System.Net;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace NotifierPlugin
 {
+    // The COM interfaces of the RDP client, from tsvirtualchannels.h.
+    [ComImport, ComVisible(true), Guid("00000001-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IClassFactory
+    {
+        [PreserveSig] int CreateInstance(IntPtr outer, ref Guid iid, out IntPtr instance);
+        [PreserveSig] int LockServer([MarshalAs(UnmanagedType.Bool)] bool locked);
+    }
+
+    [ComImport, ComVisible(true), Guid("A1230201-1439-4E62-A414-190D0AC3D40E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IWTSPlugin
+    {
+        [PreserveSig] int Initialize([MarshalAs(UnmanagedType.Interface)] IWTSVirtualChannelManager manager);
+        [PreserveSig] int Connected();
+        [PreserveSig] int Disconnected(uint code);
+        [PreserveSig] int Terminated();
+    }
+
+    [ComImport, ComVisible(true), Guid("A1230205-D6A7-11D8-B9FD-000BDBD1F198"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IWTSVirtualChannelManager
+    {
+        [PreserveSig] int CreateListener(
+            [MarshalAs(UnmanagedType.LPStr)] string channelName,
+            uint flags,
+            [MarshalAs(UnmanagedType.Interface)] IWTSListenerCallback callback,
+            [MarshalAs(UnmanagedType.Interface)] out IWTSListener listener);
+    }
+
+    [ComImport, ComVisible(true), Guid("A1230206-9A39-4D58-8674-CDB4DFF4E73B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IWTSListener
+    {
+        [PreserveSig] int GetConfiguration([MarshalAs(UnmanagedType.Interface)] out object propertyBag);
+    }
+
+    [ComImport, ComVisible(true), Guid("A1230203-D6A7-11D8-B9FD-000BDBD1F198"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IWTSListenerCallback
+    {
+        [PreserveSig] int OnNewChannelConnection(
+            [MarshalAs(UnmanagedType.Interface)] IWTSVirtualChannel channel,
+            [MarshalAs(UnmanagedType.BStr)] string data,
+            [MarshalAs(UnmanagedType.Bool)] out bool accept,
+            [MarshalAs(UnmanagedType.Interface)] out IWTSVirtualChannelCallback callback);
+    }
+
+    [ComImport, ComVisible(true), Guid("A1230207-D6A7-11D8-B9FD-000BDBD1F198"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IWTSVirtualChannel
+    {
+        [PreserveSig] int Write(uint size, IntPtr buffer, IntPtr reserved);
+        [PreserveSig] int Close();
+    }
+
+    [ComImport, ComVisible(true), Guid("A1230204-D6A7-11D8-B9FD-000BDBD1F198"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IWTSVirtualChannelCallback
+    {
+        [PreserveSig] int OnDataReceived(uint size, IntPtr buffer);
+        [PreserveSig] int OnClose();
+    }
+
     // One per open channel.
     public class Link
     {
@@ -195,6 +265,255 @@ namespace NotifierPlugin
         {
             string s = new string(name.Where(c => !char.IsControl(c)).ToArray());
             return s.Length > NameLength ? s.Substring(0, NameLength) : s;
+        }
+    }
+
+    // COM makes one of these for each mstsc; they all share the relay.
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    public class Plugin : IWTSPlugin, IWTSListenerCallback
+    {
+        readonly Relay relay;
+        readonly Stopwatch clock;
+
+        public Plugin(Relay relay, Stopwatch clock)
+        {
+            this.relay = relay;
+            this.clock = clock;
+        }
+
+        public int Initialize(IWTSVirtualChannelManager manager)
+        {
+            try
+            {
+                IWTSListener listener;
+                return manager.CreateListener("claude-notifier", 0, this, out listener);
+            }
+            catch (Exception) { return Com.Fail; }
+        }
+
+        public int Connected() { return Com.Ok; }
+        public int Disconnected(uint code) { return Com.Ok; }
+        public int Terminated() { return Com.Ok; }
+
+        public int OnNewChannelConnection(IWTSVirtualChannel channel, string data, out bool accept,
+            out IWTSVirtualChannelCallback callback)
+        {
+            accept = false;
+            callback = null;
+            try
+            {
+                callback = new ChannelCallback(channel, relay, clock);
+                accept = true;
+                return Com.Ok;
+            }
+            catch (Exception) { return Com.Fail; }
+        }
+    }
+
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    public class ChannelCallback : IWTSVirtualChannelCallback
+    {
+        readonly IWTSVirtualChannel channel;
+        readonly Relay relay;
+        readonly Stopwatch clock;
+        readonly Link link;
+        readonly object writing = new object();   // an ack and a beat can come at once
+
+        public ChannelCallback(IWTSVirtualChannel channel, Relay relay, Stopwatch clock)
+        {
+            this.channel = channel;
+            this.relay = relay;
+            this.clock = clock;
+            link = new Link(Write);
+        }
+
+        public int OnDataReceived(uint size, IntPtr buffer)
+        {
+            try
+            {
+                byte[] data = new byte[size];
+                Marshal.Copy(buffer, data, 0, data.Length);
+                relay.Receive(link, Encoding.UTF8.GetString(data), clock.ElapsedMilliseconds);
+                return Com.Ok;
+            }
+            catch (Exception) { return Com.Fail; }
+        }
+
+        // The relay notices a lost sender by its silence.
+        public int OnClose() { return Com.Ok; }
+
+        void Write(string line)
+        {
+            byte[] data = Encoding.UTF8.GetBytes(line);
+            IntPtr buffer = Marshal.AllocHGlobal(data.Length);
+            try
+            {
+                Marshal.Copy(data, 0, buffer, data.Length);
+                lock (writing) channel.Write((uint)data.Length, buffer, IntPtr.Zero);
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+    }
+
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    public class Factory : IClassFactory
+    {
+        readonly Relay relay;
+        readonly Stopwatch clock;
+
+        public Factory(Relay relay, Stopwatch clock)
+        {
+            this.relay = relay;
+            this.clock = clock;
+        }
+
+        public int CreateInstance(IntPtr outer, ref Guid iid, out IntPtr instance)
+        {
+            instance = IntPtr.Zero;
+            try
+            {
+                if (outer != IntPtr.Zero) return unchecked((int)0x80040110);    // CLASS_E_NOAGGREGATION
+                IntPtr unknown = Marshal.GetIUnknownForObject(new Plugin(relay, clock));
+                try { return Marshal.QueryInterface(unknown, ref iid, out instance); }
+                finally { Marshal.Release(unknown); }
+            }
+            catch (Exception) { return Com.Fail; }
+        }
+
+        public int LockServer(bool locked) { return Com.Ok; }
+    }
+
+    static class Com
+    {
+        public const int Ok = 0;
+        public const int Fail = unchecked((int)0x80004005);     // E_FAIL
+
+        [DllImport("ole32.dll")]
+        public static extern int CoRegisterClassObject(ref Guid clsid,
+            [MarshalAs(UnmanagedType.IUnknown)] object factory, int context, int flags, out int cookie);
+        [DllImport("ole32.dll")] public static extern int CoResumeClassObjects();
+        [DllImport("ole32.dll")] public static extern int CoSuspendClassObjects();
+        [DllImport("ole32.dll")] public static extern int CoRevokeClassObject(int cookie);
+    }
+
+    static class Program
+    {
+        const string Clsid = "{8B33E0A8-DA17-4AD2-A957-F709E39049F8}";
+        const string AddInKey = @"Software\Microsoft\Terminal Server Client\Default\AddIns\ClaudeNotifier";
+        const string ClsidKey = @"Software\Classes\CLSID\" + Clsid;
+        const string SettingsKey = @"Software\claude-notifier-plugin";
+
+        [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint flags);
+
+        [MTAThread]
+        static int Main(string[] args)
+        {
+            try
+            {
+                string command = args.Length == 0 ? "" : args[0];
+                if (string.Equals(command, "-Embedding", StringComparison.OrdinalIgnoreCase)) return Serve();
+                if (command == "register" && (args.Length == 2 || args.Length == 3))
+                    return Register(args[1], args.Length == 3 ? args[2] : "https://ntfy.sh");
+                if (command == "unregister" && args.Length == 1) return Unregister();
+                Show("Usage:\n  plugin.exe register <topic> [server]\n  plugin.exe unregister\n\n" +
+                    "Once registered, mstsc starts the program by itself.");
+            }
+            catch (Exception e) { Show(e.Message); }
+            return 1;
+        }
+
+        static void Show(string text) { MessageBox.Show(text, "Claude notifier"); }
+
+        static int Register(string topic, string server)
+        {
+            if (!Regex.IsMatch(topic, @"^[-_A-Za-z0-9]{1,64}\z"))
+            {
+                Show("The topic must be 1 to 64 letters, digits, - or _.");
+                return 1;
+            }
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(SettingsKey))
+            {
+                key.SetValue("Topic", topic);
+                key.SetValue("Server", server);
+            }
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(ClsidKey + @"\LocalServer32"))
+                key.SetValue(null, "\"" + Assembly.GetExecutingAssembly().Location + "\"");
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(AddInKey))
+                key.SetValue("Name", Clsid);
+
+            if (Post(server, topic, "notifier installed")) return 0;
+            Show("The plugin is registered, but the test message could not be sent to " + server + ".");
+            return 1;
+        }
+
+        static int Unregister()
+        {
+            foreach (string key in new[] { AddInKey, ClsidKey, SettingsKey })
+                Registry.CurrentUser.DeleteSubKeyTree(key, false);
+            return 0;
+        }
+
+        // True once the server has accepted the message. Never throws.
+        static bool Post(string server, string topic, string text)
+        {
+            try
+            {
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                HttpWebRequest request = (HttpWebRequest)WebRequest.Create(server.TrimEnd('/') + "/" + topic);
+                request.Method = "POST";
+                request.ContentType = "text/plain; charset=utf-8";
+                request.Timeout = request.ReadWriteTimeout = 10000;
+                request.AllowAutoRedirect = false;      // a followed redirect would lose the message
+                byte[] body = Encoding.UTF8.GetBytes(text);
+                request.ContentLength = body.Length;
+                using (Stream stream = request.GetRequestStream()) stream.Write(body, 0, body.Length);
+                using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+                    return (int)response.StatusCode >= 200 && (int)response.StatusCode < 300;
+            }
+            catch (Exception) { return false; }
+        }
+
+        // Serves mstsc until there is none left and nothing more to tell the phone.
+        static int Serve()
+        {
+            string topic, server;
+            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(SettingsKey))
+            {
+                if (key == null) return 1;
+                topic = key.GetValue("Topic") as string;
+                server = key.GetValue("Server") as string;
+            }
+            if (topic == null || server == null) return 1;
+
+            Stopwatch clock = Stopwatch.StartNew();
+            Relay relay = new Relay(text => Post(server, topic, text));
+            Guid clsid = new Guid(Clsid);
+            int cookie;
+            // local server, for many clients, suspended until resumed
+            Marshal.ThrowExceptionForHR(Com.CoRegisterClassObject(ref clsid, new Factory(relay, clock), 4, 1 | 4, out cookie));
+            Marshal.ThrowExceptionForHR(Com.CoResumeClassObjects());
+
+            while (true)
+            {
+                Thread.Sleep(200);
+                relay.Tick(clock.ElapsedMilliseconds);
+                relay.Work(clock.ElapsedMilliseconds);
+                // continuous, and while connected the system is required: no idle sleep
+                SetThreadExecutionState(relay.Connected ? 0x80000001u : 0x80000000u);
+
+                if (clock.ElapsedMilliseconds < 60000 || !Unused(relay)) continue;
+                // No new activation can arrive now; one that did just before shows in the second look.
+                Com.CoSuspendClassObjects();
+                if (Unused(relay)) break;
+                Com.CoResumeClassObjects();
+            }
+            Com.CoRevokeClassObject(cookie);
+            return 0;
+        }
+
+        static bool Unused(Relay relay)
+        {
+            return relay.Idle && Process.GetProcessesByName("mstsc").Length == 0;
         }
     }
 }

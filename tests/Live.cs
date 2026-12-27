@@ -1,0 +1,274 @@
+// Plays both mstsc and ntfy on this PC against the real plugin.exe. Run bin\live.exe after build.ps1;
+// it takes about two and a half minutes and leaves nothing in the registry.
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using Microsoft.Win32;
+using NotifierPlugin;
+
+// What mstsc is to the plugin: the channel manager, the listener and the channel.
+[ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+public class FakeMstsc : IWTSVirtualChannelManager, IWTSListener, IWTSVirtualChannel
+{
+    public readonly BlockingCollection<string> Written = new BlockingCollection<string>();
+    public string ChannelName;
+    public IWTSListenerCallback Callback;
+
+    public int CreateListener(string name, uint flags, IWTSListenerCallback callback, out IWTSListener listener)
+    {
+        ChannelName = name;
+        Callback = callback;
+        listener = this;
+        return 0;
+    }
+
+    public int GetConfiguration(out object propertyBag)
+    {
+        propertyBag = null;
+        return unchecked((int)0x80004001);      // E_NOTIMPL
+    }
+
+    public int Write(uint size, IntPtr buffer, IntPtr reserved)
+    {
+        byte[] data = new byte[size];
+        Marshal.Copy(buffer, data, 0, data.Length);
+        Written.Add(Encoding.UTF8.GetString(data));     // a BOM would stay in the text and fail the compare
+        return 0;
+    }
+
+    public int Close() { return 0; }
+}
+
+static class Live
+{
+    const string Server = "http://localhost:18766";
+    const string AddInKey = @"Software\Microsoft\Terminal Server Client\Default\AddIns\ClaudeNotifier";
+    const string ClsidKey = @"Software\Classes\CLSID\{8B33E0A8-DA17-4AD2-A957-F709E39049F8}";
+    const string SettingsKey = @"Software\claude-notifier-plugin";
+    static readonly string[] Keys = { AddInKey, ClsidKey, SettingsKey };
+    const string Project = "\u043f\u0440\u043e\u0435\u043a\u0442";
+
+    static readonly string Exe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "plugin.exe");
+    static readonly BlockingCollection<string> posts = new BlockingCollection<string>();    // "path body"
+    static volatile int status = 200;
+
+    [DllImport("ole32.dll")]
+    static extern int CoCreateInstance(ref Guid clsid, IntPtr outer, int context, ref Guid iid,
+        [MarshalAs(UnmanagedType.Interface)] out object instance);
+
+    [MTAThread]
+    static int Main()
+    {
+        if (Exists(AddInKey))
+        {
+            Console.WriteLine("FAIL the plugin is already registered for this user; nothing was touched");
+            return 1;
+        }
+        DateTime start = DateTime.Now.AddSeconds(-1);
+        HttpListener http = new HttpListener();
+        http.Prefixes.Add(Server + "/");
+        http.Start();
+        new Thread(() => Serve(http)) { IsBackground = true }.Start();
+        try
+        {
+            Checks(start);
+            Console.WriteLine("all passed");
+            return 0;
+        }
+        catch (Exception e)
+        {
+            Console.WriteLine(e.Message);
+            return 1;
+        }
+        finally
+        {
+            Cleanup(start);
+            http.Close();
+        }
+    }
+
+    static void Checks(DateTime start)
+    {
+        int code = Run("register test " + Server);
+        string post = NextPost(5);
+        Check("1 register posts the test message", code == 0 && post == "/test notifier installed", "exit " + code + ", " + post);
+
+        Guid clsid = new Guid("8B33E0A8-DA17-4AD2-A957-F709E39049F8");
+        Guid iid = typeof(IWTSPlugin).GUID;
+        object instance = null;
+        int hr = Within(150, () => CoCreateInstance(ref clsid, IntPtr.Zero, 4 /* CLSCTX_LOCAL_SERVER */, ref iid, out instance));
+        Check("2 COM starts the plugin", hr == 0, "0x" + hr.ToString("X8"));
+        IWTSPlugin plugin = (IWTSPlugin)instance;
+        List<Process> servers = Started(start);
+        Check("2 it runs in its own process", servers.Count == 1, servers.Count + " processes");
+
+        FakeMstsc mstsc = new FakeMstsc();
+        hr = Within(10, () => plugin.Initialize(mstsc));
+        Check("2 it listens on claude-notifier", hr == 0 && mstsc.ChannelName == "claude-notifier" && mstsc.Callback != null,
+            "0x" + hr.ToString("X8") + ", " + mstsc.ChannelName);
+
+        bool accept = false;
+        IWTSVirtualChannelCallback channel = null;
+        hr = Within(10, () => mstsc.Callback.OnNewChannelConnection(mstsc, null, out accept, out channel));
+        Check("3 it accepts the channel", hr == 0 && accept && channel != null, "0x" + hr.ToString("X8"));
+        Send(channel, "hello\t1\tsender\tserver1");
+        Send(channel, "beat");
+        string written = NextWrite(mstsc, 5);
+        Check("3 it answers a beat", written == "beat", written);
+
+        Send(channel, "alert\tfirst\t" + Project + "\tpermission");
+        post = NextPost(5);
+        Check("4 an alert is posted with its name intact", post == "/test server1 / " + Project + ": needs permission", post);
+        written = NextWrite(mstsc, 5);
+        Check("4 then it is acknowledged", written == "ack\tfirst", written);
+
+        status = 500;
+        Send(channel, "alert\tsecond\tqt5\tfinished");
+        post = NextPost(5);
+        written = NextWrite(mstsc, 3);
+        Check("5 a refused post gives no ack", post == "/test server1 / qt5: finished" && written == null, post + ", " + written);
+        status = 200;
+        Send(channel, "alert\tsecond\tqt5\tfinished");
+        Stopwatch silence = Stopwatch.StartNew();
+        post = NextPost(5);
+        written = NextWrite(mstsc, 5);
+        Check("5 the same alert again is posted and acknowledged",
+            post == "/test server1 / qt5: finished" && written == "ack\tsecond", post + ", " + written);
+
+        post = NextPost(75);
+        double seconds = silence.Elapsed.TotalSeconds;
+        Check("6 silence is reported after a minute", post == "/test server1: signal lost" && seconds > 55,
+            post + " after " + (int)seconds + " s");
+
+        if (Process.GetProcessesByName("mstsc").Length > 0)
+            Console.WriteLine("skip 7 a real mstsc is running, so the plugin has to stay");
+        else
+            Check("7 it ends by itself", servers[0].WaitForExit(70000), "still running");
+
+        code = Run("unregister");
+        Check("8 unregister removes the three keys", code == 0 && !Keys.Any(Exists),
+            "exit " + code + ", left: " + string.Join(", ", Keys.Where(Exists)));
+    }
+
+    static void Cleanup(DateTime start)
+    {
+        try { Run("unregister"); }
+        catch (Exception e) { Console.WriteLine("cleanup: " + e.Message); }
+        foreach (string key in Keys.Where(Exists))
+        {
+            Console.WriteLine("cleanup: unregister left " + key);
+            Registry.CurrentUser.DeleteSubKeyTree(key, false);
+        }
+        foreach (Process p in Started(start))
+        {
+            Console.WriteLine("cleanup: ending plugin.exe " + p.Id);
+            try { p.Kill(); p.WaitForExit(5000); }
+            catch (Exception e) { Console.WriteLine("cleanup: " + e.Message); }
+        }
+    }
+
+    static void Check(string name, bool ok, string got)
+    {
+        if (!ok) throw new Exception("FAIL " + name + " (got: " + got + ")");
+        Console.WriteLine("ok   " + name);
+    }
+
+    static bool Exists(string path)
+    {
+        using (RegistryKey key = Registry.CurrentUser.OpenSubKey(path)) return key != null;
+    }
+
+    // The exit code of plugin.exe. A message box would keep it open, so it gets 30 seconds.
+    static int Run(string arguments)
+    {
+        using (Process p = Process.Start(new ProcessStartInfo(Exe, arguments) { UseShellExecute = false }))
+        {
+            if (p.WaitForExit(30000)) return p.ExitCode;
+            p.Kill();
+            p.WaitForExit(5000);
+            return -1;
+        }
+    }
+
+    // The processes of our plugin.exe that began during this run.
+    static List<Process> Started(DateTime start)
+    {
+        List<Process> found = new List<Process>();
+        foreach (Process p in Process.GetProcessesByName("plugin"))
+        {
+            try
+            {
+                if (string.Equals(p.MainModule.FileName, Exe, StringComparison.OrdinalIgnoreCase) && p.StartTime >= start)
+                    found.Add(p);
+            }
+            catch (Exception) { }               // gone, or not ours to look at
+        }
+        return found;
+    }
+
+    // A COM call into a hung plugin must not hang the test.
+    static int Within(int seconds, Func<int> call)
+    {
+        int result = 0;
+        Exception error = null;
+        Thread thread = new Thread(() =>
+        {
+            try { result = call(); }
+            catch (Exception e) { error = e; }
+        }) { IsBackground = true };
+        thread.Start();
+        if (!thread.Join(seconds * 1000)) throw new Exception("FAIL a COM call took over " + seconds + " s");
+        if (error != null) throw new Exception("FAIL a COM call threw " + error);
+        return result;
+    }
+
+    static void Send(IWTSVirtualChannelCallback channel, string line)
+    {
+        byte[] data = Encoding.UTF8.GetBytes(line);
+        IntPtr buffer = Marshal.AllocHGlobal(data.Length);
+        try
+        {
+            Marshal.Copy(data, 0, buffer, data.Length);
+            int hr = Within(10, () => channel.OnDataReceived((uint)data.Length, buffer));
+            if (hr != 0) throw new Exception("FAIL OnDataReceived gave 0x" + hr.ToString("X8"));
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    static string NextPost(int seconds)
+    {
+        string post;
+        return posts.TryTake(out post, seconds * 1000) ? post : null;
+    }
+
+    static string NextWrite(FakeMstsc mstsc, int seconds)
+    {
+        string line;
+        return mstsc.Written.TryTake(out line, seconds * 1000) ? line : null;
+    }
+
+    // ntfy: records every post and answers with the current status.
+    static void Serve(HttpListener http)
+    {
+        try
+        {
+            while (true)
+            {
+                HttpListenerContext context = http.GetContext();
+                MemoryStream body = new MemoryStream();
+                context.Request.InputStream.CopyTo(body);
+                context.Response.StatusCode = status;
+                context.Response.Close();
+                posts.Add(context.Request.Url.AbsolutePath + " " + Encoding.UTF8.GetString(body.ToArray()));
+            }
+        }
+        catch (Exception) { }                   // the listener was closed
+    }
+}
