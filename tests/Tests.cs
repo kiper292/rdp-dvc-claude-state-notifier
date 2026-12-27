@@ -16,6 +16,7 @@ static partial class Tests
         ProtocolTests();
         TrackerTests();
         ChannelTests();
+        CoreTests();
         Console.WriteLine(failures == 0 ? "all passed" : failures + " failed");
         return failures == 0 ? 0 : 1;
     }
