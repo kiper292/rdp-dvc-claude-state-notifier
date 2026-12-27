@@ -12,17 +12,6 @@ server1 / myproject: has a question
 Should I also update the installer?
 ```
 
-## Status: work in progress
-
-| Part | State |
-|---|---|
-| Plugin for the main PC | works in tests with stand-ins for mstsc and ntfy |
-| Channel and tray icon on the remote PC | work in tests with a stand-in for the channel |
-| The whole way through a real mstsc connection | a test message arrives; long idle times and reconnects not confirmed yet |
-| Messages from Claude Code sessions, through its hooks | **not built yet** |
-
-So for now the tray icon can only send a test message.
-
 ## How it works
 
 ```
@@ -41,46 +30,121 @@ Nothing has to be installed on either PC, and no admin rights are needed.
 |---|---|
 | grey | messages are not getting through: no channel, or one has waited over 30 seconds |
 | blue | connected |
+| yellow | connected, and a session is waiting for you |
 
-If a connection is silent for a minute, the plugin sends `server1: signal lost`, and
-`server1: signal back` if it returns. Closing mstsc on purpose also sends one `signal lost`.
+Click the icon to see every Claude Code session and its state, to send a test message, or to exit.
 
-## Build
+| Message | Second line |
+|---|---|
+| `finished` | the start of Claude's last reply |
+| `has a question` | the question |
+| `has a plan to approve` | the start of the plan |
+| `needs permission` | what for, such as `Bash: Remove node_modules directory` |
+| `needs your input` | the request |
+| `stopped by an API error` | the error |
 
-You need 64-bit Windows with .NET Framework 4.8. The compiler is part of Windows.
+Messages start with the name of the mstsc connection and the folder where the Claude session was started.
+
+## Install
+
+You need 64-bit Windows with .NET Framework 4.8 on both PCs, and Claude Code 2.1.335 or later on the
+remote PC. You do not need admin rights.
+
+### 1. Phone
+
+Install the ntfy app and subscribe to a long random topic. Anyone who knows the topic can read the
+messages.
+
+### 2. Build, on the remote PC
 
 ```
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-Exit the tray icon before you build, because Windows locks a running program.
+The compiler is part of Windows. The result is `bin\claude-notifier.exe` for the remote PC and
+`bin\plugin.exe` for the main PC.
 
-## Try it
+### 3. Main PC
 
-**Main PC**
-
-1. Install the ntfy app on your phone and subscribe to a long random topic. Anyone who knows the topic
-   can read the messages.
-2. Copy `bin\plugin.exe` to a permanent folder. It needs no other file.
-3. In that folder, run `.\plugin.exe register <topic>`. Your phone should show `notifier installed`.
+1. Copy `bin\plugin.exe` to a permanent folder. It needs no other file.
+2. In that folder, run `.\plugin.exe register <topic>`. Your phone should show `notifier installed`.
    To use your own ntfy server, add its address: `.\plugin.exe register <topic> https://ntfy.example.com`
-4. Close all mstsc windows and connect again. Do not start mstsc as administrator: it would not find the
+3. Close all mstsc windows and connect again. Do not start mstsc as administrator: it would not find the
    plugin.
 
-If you move `plugin.exe`, register it again. Close all mstsc windows before you replace it.
+### 4. Remote PC
+
+1. In the RDP session, start `bin\claude-notifier.exe`. The icon should turn blue within a few seconds.
+   Windows may hide it behind the `^` arrow; drag it out to keep it visible.
+2. Click the icon and choose `Send test message`. It should arrive on your phone.
+3. To start it at every logon, press Win+R, open `shell:startup` and put a shortcut to
+   `claude-notifier.exe` there.
+4. Merge these hooks into `%USERPROFILE%\.claude\settings.json`, with your own path. They cover every
+   project.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{"matcher": "startup|resume|clear|fork", "hooks": [{"type": "command", "command": "C:\\path\\to\\claude-notifier\\bin\\claude-notifier.exe", "args": ["hook"], "timeout": 5}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "C:\\path\\to\\claude-notifier\\bin\\claude-notifier.exe", "args": ["hook"], "timeout": 5}]}],
+    "PreToolUse": [{"matcher": "AskUserQuestion|ExitPlanMode", "hooks": [{"type": "command", "command": "C:\\path\\to\\claude-notifier\\bin\\claude-notifier.exe", "args": ["hook"], "timeout": 5}]}],
+    "PermissionRequest": [{"hooks": [{"type": "command", "command": "C:\\path\\to\\claude-notifier\\bin\\claude-notifier.exe", "args": ["hook"], "timeout": 5}]}],
+    "Notification": [{"matcher": "permission_prompt|elicitation_dialog|elicitation_url_dialog", "hooks": [{"type": "command", "command": "C:\\path\\to\\claude-notifier\\bin\\claude-notifier.exe", "args": ["hook"], "timeout": 5}]}],
+    "PostToolUse": [{"hooks": [{"type": "command", "command": "C:\\path\\to\\claude-notifier\\bin\\claude-notifier.exe", "args": ["hook"], "timeout": 5}]}],
+    "PostToolUseFailure": [{"hooks": [{"type": "command", "command": "C:\\path\\to\\claude-notifier\\bin\\claude-notifier.exe", "args": ["hook"], "timeout": 5}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "C:\\path\\to\\claude-notifier\\bin\\claude-notifier.exe", "args": ["hook"], "timeout": 5}]}],
+    "StopFailure": [{"hooks": [{"type": "command", "command": "C:\\path\\to\\claude-notifier\\bin\\claude-notifier.exe", "args": ["hook"], "timeout": 5}]}],
+    "Interrupt": [{"hooks": [{"type": "command", "command": "C:\\path\\to\\claude-notifier\\bin\\claude-notifier.exe", "args": ["hook"], "timeout": 5}]}],
+    "SessionEnd": [{"hooks": [{"type": "command", "command": "C:\\path\\to\\claude-notifier\\bin\\claude-notifier.exe", "args": ["hook"], "timeout": 5}]}]
+  }
+}
+```
+
+5. Restart the Claude Code sessions that are already open.
+
+### Name
+
+Messages start with the first part of the mstsc window title: the name of the `.rdp` file, or the address
+you typed. To use another name, write it into the first line of `%LOCALAPPDATA%\claude-notifier\name.txt`
+on the remote PC and restart the tray program.
+
+### Update or move
+
+- **Main PC:** close all mstsc windows before you replace `plugin.exe`. If you move it, register it again.
+- **Remote PC:** choose `Exit` in the tray menu before you build, because Windows locks a running program.
+  If you move the folder, update the path in the hooks and in the shortcut.
+
+## Uninstall
 
 **Remote PC**
 
-1. Optional: write a name for this PC into the first line of `%LOCALAPPDATA%\claude-notifier\name.txt`.
-   Without it, messages say `remote`. The computer name is never used.
-2. Start `bin\claude-notifier.exe` in the RDP session. Windows may hide the icon behind the `^` arrow.
-3. When the icon is blue, click it and choose `Send test message`.
+1. Delete the hooks above from `%USERPROFILE%\.claude\settings.json`, and restart open Claude Code
+   sessions. Do this first, or they keep calling a program that is gone.
+2. Choose `Exit` in the tray menu.
+3. Delete the shortcut in `shell:startup`, the folder `%LOCALAPPDATA%\claude-notifier`, and this folder.
 
-The channel needs a real RDP connection. On the PC's own console the icon stays grey.
+**Main PC**
+
+1. Close all mstsc windows.
+2. Run `.\plugin.exe unregister`. This removes everything it wrote to the registry.
+3. Delete `plugin.exe`.
+
+## Good to know
+
+- The channel needs a real RDP connection. On the PC's own console the icon stays grey.
+- A permission prompt is reported after about 6 seconds without an answer.
+- While background work such as a build or a subagent is running, a session does not count as finished. If
+  only shell commands are left, it counts as finished after 3 hours.
+- A message that cannot be delivered is dropped after 10 minutes.
+- If a connection is silent for a minute, you get `signal lost`, and `signal back` if it returns. Closing
+  mstsc or the tray program on purpose also gives one `signal lost`.
 
 ## Privacy
 
 - ntfy.sh is a public service. Use a topic nobody can guess, or your own server.
+- Each message holds the connection's name, a folder name and up to 200 characters of Claude's own text,
+  which can include code or file names. Untick `Send Claude's text` in the tray menu to leave the text out,
+  and use `name.txt` to hide a real server name.
 - The channel is a way out of the remote PC. If that PC is isolated on purpose, ask whoever is
   responsible for it first.
 - The plugin accepts only known kinds of messages, and cuts names to 40 characters and texts to 200. Any
@@ -113,12 +177,6 @@ bin\live.exe
 `live.exe` plays mstsc and ntfy against the real `plugin.exe` and takes about two and a half minutes. It
 registers the plugin for your user and removes it again. It refuses to run where the plugin is already
 registered.
-
-## Remove
-
-- **Main PC:** close mstsc, run `.\plugin.exe unregister`, then delete the file.
-- **Remote PC:** choose `Exit` in the tray menu, then delete `%LOCALAPPDATA%\claude-notifier` and this
-  folder.
 
 ## License
 
