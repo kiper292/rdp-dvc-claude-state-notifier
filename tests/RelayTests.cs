@@ -50,6 +50,7 @@ static partial class Tests
         ConnectionNameTests();
         TextRelayTests();
         ReplyQueueTests();
+        LimitTests();
     }
 
     static void AlertRelayTests()
@@ -303,6 +304,63 @@ static partial class Tests
         Check("channel: a failing write does not disturb the others", string.Join("|", good.Written) == "beat");
         Check("channel: the writer is a background MTA thread of its own",
             good.Background && good.Apartment == ApartmentState.MTA && good.Thread != Thread.CurrentThread.ManagedThreadId);
+    }
+
+    static void LimitTests()
+    {
+        // A channel message of exactly this many bytes, through the callback that copies it.
+        Func<int, int> posted = size =>
+        {
+            int posts = 0;
+            var relay = new Relay(text => { posts++; return true; });
+            var callback = new ChannelCallback(new FakeChannel(), relay, Stopwatch.StartNew(), new ReplyQueue(), 0);
+            Receive(callback, "hello\t1\tS\tserver1");
+            Receive(callback, Alert + new string('t', size - Alert.Length));
+            relay.Work(0);
+            return posts;
+        };
+        Check("limit: a message of 1000 bytes is taken", posted(1000) == 1);
+        Check("limit: a message of 1001 bytes is ignored", posted(1001) == 0);
+
+        var r = new Rig();
+        r.Hello();
+        r.Send("alert\t" + new string('i', 64) + "\tqt5\tfinished\t");
+        r.Drain();
+        Check("limit: an alert id of 64 characters is taken", r.Tries == 1);
+        r.Send("alert\t" + new string('i', 65) + "\tqt5\tfinished\t");
+        r.Send("alert\t\tqt5\tfinished\t");
+        r.Drain();
+        Check("limit: a longer or empty alert id is ignored", r.Tries == 1 && r.Replies.Count == 1);
+
+        Check("limit: a sender id of 64 characters is taken", Answers(new Rig().Relay, new string('s', 64), 0));
+        Check("limit: a longer sender id is ignored", !Answers(new Rig().Relay, new string('s', 65), 0));
+        Check("limit: an empty sender id is ignored", !Answers(new Rig().Relay, "", 0));
+
+        r = new Rig();
+        var replies = new List<string>();
+        var first = new Link(replies.Add);
+        r.Relay.Receive(first, "hello\t1\tS0\t", 0);
+        for (int i = 1; i < 32; i++) Answers(r.Relay, "S" + i, 1000);
+        Check("limit: a 33rd sender is ignored", !Answers(r.Relay, "new", 2000));
+        Check("limit: a known sender is never refused", Answers(r.Relay, "S31", 2000));
+        r.Relay.Tick(60000);        // only the first one has been silent long enough
+        Check("limit: a lost sender makes room", Answers(r.Relay, "new", 60000));
+        r.Drain(60000);
+        int before = r.Tries;
+        r.Relay.Receive(first, "beat", 60000);
+        r.Drain(60000);
+        Check("limit: the forgotten sender has to say hello again", replies.Count == 0 && r.Tries == before);
+        Check("limit: and there is no room for it now", !Answers(r.Relay, "S0", 60000));
+    }
+
+    // Whether a sender on a channel of its own gets its beat answered after a hello.
+    static bool Answers(Relay relay, string id, long now)
+    {
+        var replies = new List<string>();
+        var link = new Link(replies.Add);
+        relay.Receive(link, "hello\t1\t" + id + "\t", now);
+        relay.Receive(link, "beat", now);
+        return replies.Count > 0;
     }
 
     static void SignalRelayTests()

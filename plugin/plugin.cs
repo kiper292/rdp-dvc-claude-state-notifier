@@ -166,6 +166,7 @@ namespace NotifierPlugin
         public Link Link;                       // the channel of its last hello
         public long Heard;
         public bool Lost;
+        public bool Forgotten;                  // made room for another one: has to say hello again
     }
 
     // An alert waiting to be posted.
@@ -187,6 +188,7 @@ namespace NotifierPlugin
     {
         const long LostAfter = 60000, RetryAfter = 15000, DropAfter = 600000;
         const int NameLength = 40, TextLength = 200;
+        const int IdLength = 64, MaxSenders = 32;
 
         static readonly Dictionary<string, string> Reasons = new Dictionary<string, string>
         {
@@ -220,9 +222,9 @@ namespace NotifierPlugin
             string answer = null;
             lock (gate)
             {
-                if (f.Length == 4 && f[0] == "hello" && f[1] == "1" && f[2] != "") Hello(link, f[2], f[3]);
+                if (f.Length == 4 && f[0] == "hello" && f[1] == "1" && IsId(f[2])) Hello(link, f[2], f[3]);
                 Sender sender = link.Sender;
-                if (sender == null) return;
+                if (sender == null || sender.Forgotten) return;
 
                 sender.Heard = now;
                 if (sender.Lost)
@@ -294,17 +296,33 @@ namespace NotifierPlugin
         void Hello(Link link, string id, string name)
         {
             Sender sender;
-            if (!senders.TryGetValue(id, out sender)) senders[id] = sender = new Sender();
+            if (!senders.TryGetValue(id, out sender))
+            {
+                if (senders.Count >= MaxSenders && !ForgetLost()) return;
+                senders[id] = sender = new Sender();
+            }
             sender.Name = Clean(name, NameLength);
             sender.Link = link;
             link.Sender = sender;
         }
 
+        // Forgets the longest silent of the senders already reported lost. False if there is none.
+        bool ForgetLost()
+        {
+            var lost = senders.Where(s => s.Value.Lost).OrderBy(s => s.Value.Heard).Take(1).ToList();
+            if (lost.Count == 0) return false;
+            lost[0].Value.Forgotten = true;
+            senders.Remove(lost[0].Key);
+            return true;
+        }
+
+        static bool IsId(string id) { return id != "" && id.Length <= IdLength; }
+
         // Returns the answer to give at once, if any.
         string Take(Link link, string id, string project, string reason, string text)
         {
             string phrase;
-            if (id == "" || !Reasons.TryGetValue(reason, out phrase)) return null;
+            if (!IsId(id) || !Reasons.TryGetValue(reason, out phrase)) return null;
             if (posted.Contains(id)) return "ack\t" + id;
 
             Alert alert;
@@ -402,6 +420,7 @@ namespace NotifierPlugin
         readonly Stopwatch clock;
         readonly Link link;
         readonly int client;                    // the process of mstsc, 0 if unknown
+        const uint MessageLimit = 1000;         // in bytes; no line of the notifier is as long
 
         public ChannelCallback(IWTSVirtualChannel channel, Relay relay, Stopwatch clock, ReplyQueue replies, int client)
         {
@@ -416,6 +435,7 @@ namespace NotifierPlugin
         {
             try
             {
+                if (size > MessageLimit) return Com.Ok;
                 byte[] data = new byte[size];
                 Marshal.Copy(buffer, data, 0, data.Length);
                 // Looked for until it is known, and outside the relay's lock.
