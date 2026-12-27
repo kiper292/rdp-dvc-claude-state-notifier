@@ -18,9 +18,12 @@ class Session
     public State State;
     public bool Question;      // waiting on a question or plan, not on a permission prompt
     public int Pid;            // Claude's process, 0 if unknown
-    public string Cwd = "";
+    public string Project = "";  // the folder Claude was started in
     public State Alert;        // the last event the user must hear about, and when it came
     public long AlertAt;
+    public string Reason = "";   // of that event: finished, question, plan, permission, input or error
+    public string Text = "";     // what Claude said or asked, one short line
+    public string Request = "";  // the noted permission request, for the notification that follows it
     public long DoneAfter;     // only a shell command is running: finished at this time anyway, 0 = no limit
     public DateTime Started;
     public DateTime Written;
@@ -33,13 +36,18 @@ static class Rules
     static readonly string[] QuestionTools = { "AskUserQuestion", "ExitPlanMode" };
     static readonly string[] OverStatuses = { "completed", "failed", "killed", "stopped" };
 
+    const int TextLength = 200;
+
     // Returns null when the session has ended.
-    public static Session Apply(Session old, IDictionary<string, object> ev, int pid)
+    public static Session Apply(Session old, IDictionary<string, object> ev, int pid, string projectDir = "")
     {
         State state = old == null ? State.Idle : old.State;
         bool question = old != null && old.Question;
         bool alert = false;
         long doneAfter = old == null ? 0 : old.DoneAfter;   // kept by events that say nothing about the turn
+        string reason = old == null ? "" : old.Reason;
+        string text = old == null ? "" : old.Text;
+        string request = old == null ? "" : old.Request;
 
         switch (Text(ev, "hook_event_name"))
         {
@@ -50,28 +58,54 @@ static class Rules
                 if (Text(ev, "source") != "compact") { state = State.Idle; question = false; doneAfter = 0; }
                 break;
             case "UserPromptSubmit":
-                state = State.Working; question = false; doneAfter = 0;
+                state = State.Working; question = false; doneAfter = 0; request = "";
                 break;
             case "PreToolUse":
-                if (QuestionTools.Contains(Text(ev, "tool_name"))) { state = State.Waiting; question = alert = true; doneAfter = 0; }
+                string tool = Text(ev, "tool_name");
+                if (!QuestionTools.Contains(tool)) break;
+                state = State.Waiting; question = alert = true; doneAfter = 0;
+                var input = Map(ev, "tool_input");
+                bool plan = tool == "ExitPlanMode";
+                reason = plan ? "plan" : "question";
+                text = Short(plan ? Text(input, "plan") : Text(First(input, "questions"), "question"));
+                break;
+            case "PermissionRequest":
+                // Only noted: the user may not have to answer it, the notification tells.
+                request = Describe(ev);
                 break;
             case "Notification":
                 // A question also sends a permission_prompt a little later; that is not news.
-                if (WaitingNotifications.Contains(Text(ev, "notification_type"))) { state = State.Waiting; alert = !question; doneAfter = 0; }
+                string type = Text(ev, "notification_type");
+                if (!WaitingNotifications.Contains(type)) break;
+                state = State.Waiting; alert = !question; doneAfter = 0;
+                bool permission = type == "permission_prompt";
+                if (alert)
+                {
+                    reason = permission ? "permission" : "input";
+                    text = permission ? request : Short(Text(ev, "message"));
+                }
+                if (permission) request = "";
                 break;
             case "PostToolUse":
             case "PostToolUseFailure":
                 // A background subagent keeps working while the user is being asked something.
                 if (!(question && ev.ContainsKey("agent_id"))) { state = State.Working; question = false; doneAfter = 0; }
+                if (!ev.ContainsKey("agent_id")) request = "";
                 break;
             case "Stop":
                 var running = Running(ev);
                 state = running.Count > 0 ? State.Working : State.Done; question = false; alert = state == State.Done;
                 bool onlyShells = running.Count > 0 && running.All(t => t.ContainsKey("command"));
                 doneAfter = onlyShells ? DateTime.UtcNow.AddMinutes(ShellMinutes).Ticks : 0;
+                if (alert) reason = "finished";
+                text = Short(Text(ev, "last_assistant_message"));   // also kept for the time limit
+                request = "";
                 break;
             case "StopFailure":
                 state = State.Waiting; question = false; alert = true; doneAfter = 0;
+                reason = "error";
+                text = Short(Text(ev, "last_assistant_message"));
+                if (text == "") text = Short(Text(ev, "error"));
                 break;
             case "Interrupt":
                 state = State.Idle; question = false; doneAfter = 0;
@@ -86,7 +120,11 @@ static class Rules
             AlertAt = alert ? Math.Max(DateTime.UtcNow.Ticks, lastAlert + 1) : lastAlert,
             DoneAfter = doneAfter,
             Pid = pid,
-            Cwd = Text(ev, "cwd") != "" ? Text(ev, "cwd") : (old == null ? "" : old.Cwd),
+            Reason = reason,
+            Text = text,
+            Request = request,
+            // cwd moves with Claude's shell, so without the project folder the first one stays.
+            Project = !string.IsNullOrEmpty(projectDir) ? projectDir : old != null && old.Project != "" ? old.Project : Text(ev, "cwd"),
             Started = old == null ? DateTime.UtcNow : old.Started
         };
     }
@@ -98,6 +136,7 @@ static class Rules
     {
         if (s.DoneAfter == 0 || now.Ticks < s.DoneAfter) return;
         s.State = s.Alert = State.Done;
+        s.Reason = "finished";
         s.AlertAt = s.DoneAfter;
         s.DoneAfter = 0;
     }
@@ -110,6 +149,43 @@ static class Rules
         return ((IEnumerable)tasks).OfType<IDictionary<string, object>>().Where(t => !OverStatuses.Contains(Text(t, "status"))).ToList();
     }
 
+    // "Bash: Remove node_modules directory", "Edit: Core.cs" or the bare tool name.
+    static string Describe(IDictionary<string, object> ev)
+    {
+        string tool = Short(Text(ev, "tool_name"));
+        if (tool == "") return "";
+        var input = Map(ev, "tool_input");
+        string what = Short(Text(input, "description"));
+        if (what == "")
+        {
+            // Not Path.GetFileName, which throws on characters Windows does not allow.
+            string path = Text(input, "file_path");
+            what = Short(path.Substring(path.LastIndexOfAny(new[] { '\\', '/' }) + 1));
+        }
+        return what == "" ? tool : Short(tool + ": " + what);
+    }
+
+    static string Short(string text)
+    {
+        return Names.Clean(text, TextLength);
+    }
+
+    // Never null: a missing or unexpected value reads as an object without fields.
+    static IDictionary<string, object> Map(IDictionary<string, object> ev, string key)
+    {
+        object value;
+        ev.TryGetValue(key, out value);
+        return value as IDictionary<string, object> ?? new Dictionary<string, object>();
+    }
+
+    static IDictionary<string, object> First(IDictionary<string, object> ev, string key)
+    {
+        object value;
+        ev.TryGetValue(key, out value);
+        var list = value as IList;
+        return (list != null && list.Count > 0 ? list[0] as IDictionary<string, object> : null) ?? new Dictionary<string, object>();
+    }
+
     public static string Text(IDictionary<string, object> ev, string key)
     {
         object value;
@@ -118,7 +194,8 @@ static class Rules
 }
 
 // One small text file per session: state, question flag, pid, start time, alert, alert time,
-// folder, time limit. A lock per session keeps simultaneous hooks and the tray program out of each other's way.
+// project folder, time limit, reason, text, noted permission request. A lock per session keeps
+// simultaneous hooks and the tray program out of each other's way.
 class Store
 {
     static readonly Regex ValidId = new Regex("^[A-Za-z0-9-]{1,64}$");
@@ -133,7 +210,7 @@ class Store
         this.alive = alive;
     }
 
-    public void HandleEvent(string json, int pid)
+    public void HandleEvent(string json, int pid, string projectDir = "")
     {
         Dictionary<string, object> ev;
         try
@@ -148,7 +225,7 @@ class Store
         string path = Path.Combine(dir, id + ".txt");
         Locked(path, () =>
         {
-            Session next = Rules.Apply(Read(path), ev, pid);
+            Session next = Rules.Apply(Read(path), ev, pid, projectDir);
             if (next == null) Retry(() => File.Delete(path));
             else Write(path, next);
         });
@@ -190,8 +267,11 @@ class Store
                 Started = new DateTime(long.Parse(lines[3]), DateTimeKind.Utc),
                 Alert = (State)Enum.Parse(typeof(State), lines[4]),
                 AlertAt = long.Parse(lines[5]),
-                Cwd = lines[6],
-                DoneAfter = lines.Length > 7 ? long.Parse(lines[7]) : 0,
+                Project = lines[6],
+                DoneAfter = long.Parse(lines[7]),
+                Reason = lines[8],
+                Text = lines[9],
+                Request = lines[10],
                 Written = File.GetLastWriteTimeUtc(path)
             };
         }
@@ -201,7 +281,7 @@ class Store
     void Write(string path, Session s)
     {
         Directory.CreateDirectory(dir);
-        string text = string.Join("\n", s.State, s.Question ? "1" : "0", s.Pid, s.Started.Ticks, s.Alert, s.AlertAt, s.Cwd, s.DoneAfter);
+        string text = string.Join("\n", s.State, s.Question ? "1" : "0", s.Pid, s.Started.Ticks, s.Alert, s.AlertAt, s.Project, s.DoneAfter, s.Reason, s.Text, s.Request);
         Retry(() => File.WriteAllText(path, text, new UTF8Encoding(false)));
     }
 

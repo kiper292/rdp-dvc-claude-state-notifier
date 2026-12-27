@@ -10,6 +10,11 @@ static partial class Tests
     {
         RuleTests();
         StoreTests();
+        ReasonTests();
+        ProjectTests();
+        TextTests();
+        PermissionTextTests();
+        KeptTextTests();
     }
 
     // --- rules ---------------------------------------------------------------------------
@@ -160,7 +165,7 @@ static partial class Tests
             Check("store: question flag", s.Question);
             Check("store: alert", s.Alert == State.Waiting && s.AlertAt > 0);
             Check("store: pid", s.Pid == 42);
-            Check("store: cwd with Cyrillic letters", s.Cwd == "C:\\\u0440\u0430\u0431\u043e\u0442\u0430\\x");
+            Check("store: project with Cyrillic letters", s.Project == "C:\\\u0440\u0430\u0431\u043e\u0442\u0430\\x");
 
             store.HandleEvent(Event("s1", "PostToolUse", ",'tool_name':'Bash','agent_id':'a1'"), 42);
             Check("store: question survives between hook calls", store.Load().Count == 1 && store.Load()[0].State == State.Waiting);
@@ -187,8 +192,9 @@ static partial class Tests
             shellStore.HandleEvent(Event("s1", "Stop", ",'cwd':'C:\\\\p','background_tasks':[" + Shell + "]"), 1);
             string file = Path.Combine(shell, "s1.txt");
             string[] lines = File.ReadAllText(file).Split('\n');
-            Check("store: a running shell counts as working", shellStore.Load()[0].State == State.Working && shellStore.Load()[0].Cwd == "C:\\p");
-            File.WriteAllText(file, string.Join("\n", lines.Take(7)) + "\n" + DateTime.UtcNow.AddMinutes(-1).Ticks);
+            Check("store: a running shell counts as working", shellStore.Load()[0].State == State.Working && shellStore.Load()[0].Project == "C:\\p");
+            lines[7] = DateTime.UtcNow.AddMinutes(-1).Ticks.ToString();
+            File.WriteAllText(file, string.Join("\n", lines));
             Check("store: past its limit it counts as finished", shellStore.Load()[0].State == State.Done && shellStore.Load()[0].AlertAt > 0);
 
             string order = Path.Combine(dir, "order");
@@ -253,5 +259,137 @@ static partial class Tests
         var threads = actions.Select(a => new System.Threading.Thread(a)).ToList();
         threads.ForEach(t => t.Start());
         threads.ForEach(t => t.Join());
+    }
+
+    // --- reason, project and text --------------------------------------------------------
+
+    const string Plan = "{'hook_event_name':'PreToolUse','tool_name':'ExitPlanMode'}";
+    const string Failure = "{'hook_event_name':'StopFailure'}";
+
+    static string Notify(string type)
+    {
+        return "{'hook_event_name':'Notification','notification_type':'" + type + "'}";
+    }
+
+    static void Reason(string name, string expected, params string[] events)
+    {
+        Session s = Run(events);
+        Check("reason: " + name, s.Reason == expected && s.AlertAt > 0);
+    }
+
+    static void ReasonTests()
+    {
+        Reason("finished", "finished", Prompt, Stop(""));
+        Reason("question", "question", Prompt, Ask);
+        Reason("plan", "plan", Prompt, Plan);
+        Reason("permission", "permission", Prompt, Permission);
+        Reason("elicitation dialog", "input", Prompt, Notify("elicitation_dialog"));
+        Reason("elicitation url dialog", "input", Prompt, Notify("elicitation_url_dialog"));
+        Reason("api error", "error", Prompt, Failure);
+        Reason("a question's own permission prompt", "question", Prompt, Ask, Permission);
+
+        Session late = Run(Prompt, Permission, Stop(Shell));
+        Rules.Expire(late, DateTime.UtcNow.AddMinutes(181));
+        Check("reason: finished at the 3-hour limit", late.Reason == "finished");
+    }
+
+    static void ProjectTests()
+    {
+        const string Root = "{'hook_event_name':'UserPromptSubmit','cwd':'C:\\\\p\\\\qt5'}";
+        const string Sub = "{'hook_event_name':'UserPromptSubmit','cwd':'C:\\\\p\\\\qt5\\\\sub'}";
+        Check("project: the project folder, not cwd", Rules.Apply(null, Parse(Sub), 7, @"C:\p\qt5").Project == @"C:\p\qt5");
+        Check("project: without it, the first cwd", Run(Root, Sub).Project == @"C:\p\qt5");
+    }
+
+    static void Said(string name, string expected, params string[] events)
+    {
+        Session s = null;
+        bool quiet = Quiet(() => s = Run(events));
+        Check("text: " + name, quiet && s.Text == expected && s.AlertAt > 0);
+    }
+
+    static string Tool(string name, string tool, string input)
+    {
+        return "{'hook_event_name':'" + name + "','tool_name':'" + tool + "','tool_input':" + input + "}";
+    }
+
+    static string Reply(string hook, string reply)
+    {
+        return "{'hook_event_name':'" + hook + "','last_assistant_message':" + reply + "}";
+    }
+
+    static void TextTests()
+    {
+        Said("finished", "All done", Prompt, Reply("Stop", "'All done'"));
+        Said("question", "Which one?", Prompt, Tool("PreToolUse", "AskUserQuestion", "{'questions':[{'question':'Which one?'},{'question':'Other'}]}"));
+        Said("plan", "1. Build", Prompt, Tool("PreToolUse", "ExitPlanMode", "{'plan':'1. Build'}"));
+        Said("input", "Sign in", Prompt, "{'hook_event_name':'Notification','notification_type':'elicitation_dialog','message':'Sign in'}");
+        Said("error, the reply", "API Error: 500", Prompt, "{'hook_event_name':'StopFailure','last_assistant_message':'API Error: 500','error':'server_error'}");
+        Said("error, only the code", "server_error", Prompt, "{'hook_event_name':'StopFailure','error':'server_error'}");
+
+        string lines = "first\\r\\n\\tsecond\\n" + new string('x', 5000);
+        Said("one line of 200 characters", "first second " + new string('x', 187), Prompt, Reply("Stop", "'" + lines + "'"));
+
+        foreach (string input in new[] { "{}", "{'questions':[]}", "{'questions':'why'}", "{'questions':[1]}", "{'questions':[{'question':5}]}", "'why'", "null" })
+            Said("odd question input " + input, "", Prompt, Tool("PreToolUse", "AskUserQuestion", input));
+        Said("question without tool_input", "", Prompt, Ask);
+        Said("plan input is a string", "", Prompt, Tool("PreToolUse", "ExitPlanMode", "'why'"));
+        Said("reply is a number", "", Prompt, Reply("Stop", "5"));
+        Said("error reply is a number", "", Prompt, Reply("StopFailure", "5"));
+    }
+
+    static string Request(string tool, string input)
+    {
+        return Tool("PermissionRequest", tool, input);
+    }
+
+    static void PermissionTextTests()
+    {
+        string bash = Request("Bash", "{'command':'rm -rf node_modules','description':'Remove node_modules directory'}");
+        const string Noted = "Bash: Remove node_modules directory";
+        Said("permission, with a description", Noted, Prompt, bash, Permission);
+        Said("permission, a file", "Edit: Core.cs", Prompt, Request("Edit", "{'file_path':'C:\\\\p\\\\Core.cs'}"), Permission);
+        Said("permission, neither", "mcp__x__y", Prompt, Request("mcp__x__y", "{'a':1}"), Permission);
+        Said("permission, tool_input is a string", "Bash", Prompt, Request("Bash", "'ls'"), Permission);
+        Said("permission, odd characters in the path", "Edit: a<b>|.cs", Prompt, Request("Edit", "{'file_path':'/p/a<b>|.cs'}"), Permission);
+        Said("permission, no tool name", "", Prompt, "{'hook_event_name':'PermissionRequest'}", Permission);
+        Said("permission, nothing noted", "", Prompt, Permission);
+        Said("permission, used once", "", Prompt, bash, Permission, Permission);
+
+        Said("request outdated by a tool that ran", "", Prompt, bash, "{'hook_event_name':'PostToolUse','tool_name':'Bash'}", Permission);
+        Said("request outdated by a tool that failed", "", Prompt, bash, "{'hook_event_name':'PostToolUseFailure','tool_name':'Bash'}", Permission);
+        Said("request outdated by a prompt", "", Prompt, bash, Prompt, Permission);
+        Said("request outdated by a stop", "", Prompt, bash, Stop(""), Permission);
+        Said("request kept past a subagent's tool", Noted, Prompt, bash, "{'hook_event_name':'PostToolUse','tool_name':'Read','agent_id':'a1'}", Permission);
+
+        foreach (var before in new[] { Run(Prompt), Run(Prompt, Stop("")), Run(Prompt, Ask), Run(Prompt, Stop(Shell)) })
+        {
+            Session after = Rules.Apply(before, Parse(bash), 7);
+            Check("permission request alone changes nothing, " + before.State + " " + before.Reason,
+                after.State == before.State && after.Alert == before.Alert && after.AlertAt == before.AlertAt && after.Reason == before.Reason
+                && after.Text == before.Text && after.Question == before.Question && after.DoneAfter == before.DoneAfter);
+        }
+    }
+
+    static void KeptTextTests()
+    {
+        Session late = Run(Prompt, Permission, Stop(Shell).Replace("'Stop',", "'Stop','last_assistant_message':'Server runs',"));
+        Rules.Expire(late, DateTime.UtcNow.AddMinutes(181));
+        Check("text: the reply at the 3-hour limit", late.Text == "Server runs");
+
+        string dir = NewDir();
+        try
+        {
+            var store = new Store(dir, pid => true);
+            string word = "\u043f\u0440\u0438\u0432\u0435\u0442";
+            store.HandleEvent(Event("s1", "PermissionRequest", ",'tool_name':'Bash','tool_input':{'description':'" + word + "'}"), 1, "C:\\" + word);
+            store.HandleEvent(Event("s1", "Notification", ",'notification_type':'permission_prompt'"), 1, "C:\\" + word);
+            Session s = store.Load().SingleOrDefault() ?? new Session();
+            Check("store: reason, text and project survive", s.Reason == "permission" && s.Text == "Bash: " + word && s.Project == "C:\\" + word);
+            store.HandleEvent(Event("s1", "PermissionRequest", ",'tool_name':'Read'"), 1);
+            s = store.Load().SingleOrDefault() ?? new Session();
+            Check("store: the noted request survives", s.Request == "Read" && s.Text == "Bash: " + word);
+        }
+        finally { Directory.Delete(dir, true); }
     }
 }
