@@ -14,6 +14,8 @@ static partial class Tests
     {
         RelayTests();
         ProtocolTests();
+        TrackerTests();
+        ChannelTests();
         Console.WriteLine(failures == 0 ? "all passed" : failures + " failed");
         return failures == 0 ? 0 : 1;
     }

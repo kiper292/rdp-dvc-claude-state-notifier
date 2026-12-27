@@ -9,7 +9,7 @@ $library = @($sources | Where-Object { $_ -notlike '*\Program.cs' })
 $tests = @((Get-ChildItem "$root\tests\*.cs" -Exclude Live.cs).FullName)
 $failed = $false
 if (Test-Path "$root\src\Program.cs") {
-    & $csc /nologo /warn:4 /target:winexe "/out:$root\bin\claude-notifier.exe" $refs $sources
+    & $csc /nologo /warn:4 /target:winexe /platform:x64 "/out:$root\bin\claude-notifier.exe" $refs $sources
     if ($LASTEXITCODE) { $failed = $true }
 }
 # x64, not the default AnyCPU: its header says 32-bit, so COM waits for a 32-bit server and never
