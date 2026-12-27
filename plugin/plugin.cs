@@ -3,6 +3,7 @@
 //   plugin.exe register <topic> [server]
 //   plugin.exe unregister
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -75,6 +76,26 @@ namespace NotifierPlugin
         [PreserveSig] int OnClose();
     }
 
+    // Writes on their way to mstsc. It might not serve one made inside a COM callback until the
+    // callback returns, so the callbacks only queue them and the main loop writes.
+    public class ReplyQueue
+    {
+        readonly ConcurrentQueue<Action> writes = new ConcurrentQueue<Action>();
+
+        public void Add(Action write) { writes.Enqueue(write); }
+
+        public void Flush()
+        {
+            Action write;
+            while (writes.TryDequeue(out write))
+            {
+                // A channel that is gone needs no answer: the notifier asks again on the next one.
+                try { write(); }
+                catch (Exception) { }
+            }
+        }
+    }
+
     // One per open channel.
     public class Link
     {
@@ -85,7 +106,7 @@ namespace NotifierPlugin
 
         internal void Reply(string line)
         {
-            // A channel that is gone needs no answer: the notifier asks again on the next one.
+            // Whatever a reply does, the relay goes on.
             try { reply(line); }
             catch (Exception) { }
         }
@@ -117,7 +138,7 @@ namespace NotifierPlugin
     public class Relay
     {
         const long LostAfter = 60000, RetryAfter = 15000, DropAfter = 600000;
-        const int NameLength = 40;
+        const int NameLength = 40, TextLength = 200;
 
         static readonly Dictionary<string, string> Reasons = new Dictionary<string, string>
         {
@@ -163,7 +184,8 @@ namespace NotifierPlugin
                 }
 
                 if (line == "beat") answer = "beat";
-                else if (f.Length == 4 && f[0] == "alert") answer = Take(link, f[1], Clean(f[2]), f[3]);
+                else if (f.Length == 5 && f[0] == "alert")
+                    answer = Take(link, f[1], Clean(f[2], NameLength), f[3], Clean(f[4], TextLength));
             }
             if (answer != null) link.Reply(answer);
         }
@@ -225,16 +247,16 @@ namespace NotifierPlugin
         {
             Sender sender;
             if (!senders.TryGetValue(id, out sender)) senders[id] = sender = new Sender();
-            sender.Name = Clean(name);
+            sender.Name = Clean(name, NameLength);
             if (sender.Name == "") sender.Name = "remote";
             link.Sender = sender;
         }
 
         // Returns the answer to give at once, if any.
-        string Take(Link link, string id, string project, string reason)
+        string Take(Link link, string id, string project, string reason, string text)
         {
-            string text;
-            if (id == "" || !Reasons.TryGetValue(reason, out text)) return null;
+            string phrase;
+            if (id == "" || !Reasons.TryGetValue(reason, out phrase)) return null;
             if (posted.Contains(id)) return "ack\t" + id;
 
             Alert alert;
@@ -244,7 +266,8 @@ namespace NotifierPlugin
                 return null;
             }
             string from = link.Sender.Name + (project == "" ? "" : " / " + project);
-            alert = new Alert { Id = id, Text = from + ": " + text, Link = link };
+            string message = from + ": " + phrase + (text == "" ? "" : "\n" + text);
+            alert = new Alert { Id = id, Text = message, Link = link };
             unposted[id] = alert;
             alerts.Enqueue(alert);
             return null;
@@ -261,10 +284,12 @@ namespace NotifierPlugin
             while (own.Count > 0 && now - own.Peek().Created >= DropAfter) own.Dequeue();
         }
 
-        static string Clean(string name)
+        // Without control characters, at most max long, and never ending in half a surrogate pair.
+        static string Clean(string value, int max)
         {
-            string s = new string(name.Where(c => !char.IsControl(c)).ToArray());
-            return s.Length > NameLength ? s.Substring(0, NameLength) : s;
+            string s = new string(value.Where(c => !char.IsControl(c)).ToArray());
+            if (s.Length <= max) return s;
+            return s.Substring(0, char.IsHighSurrogate(s[max - 1]) ? max - 1 : max);
         }
     }
 
@@ -274,11 +299,13 @@ namespace NotifierPlugin
     {
         readonly Relay relay;
         readonly Stopwatch clock;
+        readonly ReplyQueue replies;
 
-        public Plugin(Relay relay, Stopwatch clock)
+        public Plugin(Relay relay, Stopwatch clock, ReplyQueue replies)
         {
             this.relay = relay;
             this.clock = clock;
+            this.replies = replies;
         }
 
         public int Initialize(IWTSVirtualChannelManager manager)
@@ -302,7 +329,7 @@ namespace NotifierPlugin
             callback = null;
             try
             {
-                callback = new ChannelCallback(channel, relay, clock);
+                callback = new ChannelCallback(channel, relay, clock, replies);
                 accept = true;
                 return Com.Ok;
             }
@@ -317,14 +344,13 @@ namespace NotifierPlugin
         readonly Relay relay;
         readonly Stopwatch clock;
         readonly Link link;
-        readonly object writing = new object();   // an ack and a beat can come at once
 
-        public ChannelCallback(IWTSVirtualChannel channel, Relay relay, Stopwatch clock)
+        public ChannelCallback(IWTSVirtualChannel channel, Relay relay, Stopwatch clock, ReplyQueue replies)
         {
             this.channel = channel;
             this.relay = relay;
             this.clock = clock;
-            link = new Link(Write);
+            link = new Link(line => replies.Add(() => Write(line)));
         }
 
         public int OnDataReceived(uint size, IntPtr buffer)
@@ -349,7 +375,7 @@ namespace NotifierPlugin
             try
             {
                 Marshal.Copy(data, 0, buffer, data.Length);
-                lock (writing) channel.Write((uint)data.Length, buffer, IntPtr.Zero);
+                channel.Write((uint)data.Length, buffer, IntPtr.Zero);
             }
             finally { Marshal.FreeHGlobal(buffer); }
         }
@@ -360,11 +386,13 @@ namespace NotifierPlugin
     {
         readonly Relay relay;
         readonly Stopwatch clock;
+        readonly ReplyQueue replies;
 
-        public Factory(Relay relay, Stopwatch clock)
+        public Factory(Relay relay, Stopwatch clock, ReplyQueue replies)
         {
             this.relay = relay;
             this.clock = clock;
+            this.replies = replies;
         }
 
         public int CreateInstance(IntPtr outer, ref Guid iid, out IntPtr instance)
@@ -373,7 +401,7 @@ namespace NotifierPlugin
             try
             {
                 if (outer != IntPtr.Zero) return unchecked((int)0x80040110);    // CLASS_E_NOAGGREGATION
-                IntPtr unknown = Marshal.GetIUnknownForObject(new Plugin(relay, clock));
+                IntPtr unknown = Marshal.GetIUnknownForObject(new Plugin(relay, clock, replies));
                 try { return Marshal.QueryInterface(unknown, ref iid, out instance); }
                 finally { Marshal.Release(unknown); }
             }
@@ -487,25 +515,37 @@ namespace NotifierPlugin
 
             Stopwatch clock = Stopwatch.StartNew();
             Relay relay = new Relay(text => Post(server, topic, text));
+            ReplyQueue replies = new ReplyQueue();
             Guid clsid = new Guid(Clsid);
             int cookie;
             // local server, for many clients, suspended until resumed
-            Marshal.ThrowExceptionForHR(Com.CoRegisterClassObject(ref clsid, new Factory(relay, clock), 4, 1 | 4, out cookie));
+            Marshal.ThrowExceptionForHR(Com.CoRegisterClassObject(ref clsid, new Factory(relay, clock, replies), 4, 1 | 4, out cookie));
             Marshal.ThrowExceptionForHR(Com.CoResumeClassObjects());
 
+            long look = 60000;                          // when to ask next whether we are still needed
             while (true)
             {
                 Thread.Sleep(200);
-                relay.Tick(clock.ElapsedMilliseconds);
-                relay.Work(clock.ElapsedMilliseconds);
-                // continuous, and while connected the system is required: no idle sleep
-                SetThreadExecutionState(relay.Connected ? 0x80000001u : 0x80000000u);
+                try
+                {
+                    relay.Tick(clock.ElapsedMilliseconds);
+                    replies.Flush();
+                    relay.Work(clock.ElapsedMilliseconds);
+                    replies.Flush();                    // the ack of what was just posted
+                    // continuous, and while connected the system is required: no idle sleep
+                    SetThreadExecutionState(relay.Connected ? 0x80000001u : 0x80000000u);
 
-                if (clock.ElapsedMilliseconds < 60000 || !Unused(relay)) continue;
-                // No new activation can arrive now; one that did just before shows in the second look.
-                Com.CoSuspendClassObjects();
-                if (Unused(relay)) break;
-                Com.CoResumeClassObjects();
+                    if (clock.ElapsedMilliseconds < look) continue;
+                    look = clock.ElapsedMilliseconds + 5000;
+                    if (!Unused(relay)) continue;
+                    // No new activation can arrive now; one that did just before shows in the second look.
+                    Com.CoSuspendClassObjects();
+                    if (Unused(relay)) break;
+                    Com.CoResumeClassObjects();
+                }
+                // A failed pass must not leave a registered plugin that no longer serves. Resuming
+                // does no harm if nothing was suspended.
+                catch (Exception) { Com.CoResumeClassObjects(); }
             }
             Com.CoRevokeClassObject(cookie);
             return 0;
@@ -513,7 +553,10 @@ namespace NotifierPlugin
 
         static bool Unused(Relay relay)
         {
-            return relay.Idle && Process.GetProcessesByName("mstsc").Length == 0;
+            if (!relay.Idle) return false;
+            Process[] found = Process.GetProcessesByName("mstsc");
+            foreach (Process p in found) p.Dispose();
+            return found.Length == 0;
         }
     }
 }

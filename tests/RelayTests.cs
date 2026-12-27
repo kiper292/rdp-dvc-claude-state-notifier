@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
 using NotifierPlugin;
 
 static partial class Tests
@@ -35,13 +38,15 @@ static partial class Tests
         public string AllReplies { get { return string.Join("|", Replies); } }
     }
 
-    const string Alert = "alert\tA\tqt5\tpermission";
+    const string Alert = "alert\tA\tqt5\tpermission\t";
 
     static void RelayTests()
     {
         AlertRelayTests();
         InputRelayTests();
         SignalRelayTests();
+        TextRelayTests();
+        ReplyQueueTests();
     }
 
     static void AlertRelayTests()
@@ -60,14 +65,14 @@ static partial class Tests
         {
             r = new Rig();
             r.Hello();
-            r.Send("alert\tA\tqt5\t" + reasons[i]);
+            r.Send("alert\tA\tqt5\t" + reasons[i] + "\t");
             r.Drain();
             Check("relay: reason " + reasons[i], r.AllPosted == "server1 / qt5: " + texts[i]);
         }
 
         r = new Rig();
         r.Hello();
-        r.Send("alert\tT\t\ttest");
+        r.Send("alert\tT\t\ttest\t");
         r.Drain();
         Check("relay: test message", r.AllPosted == "server1: test message");
 
@@ -145,7 +150,7 @@ static partial class Tests
         bool quiet = true;
         try
         {
-            foreach (string line in new[] { "", "alert\tA", "alert\tB\tqt5\thello world", "alert\t\tqt5\tpermission", "ack\tA", "hello", null })
+            foreach (string line in new[] { "", "alert\tA", "alert\tB\tqt5\thello world\t", "alert\t\tqt5\tpermission\t", "ack\tA", "hello", null })
                 r.Send(line);
             r.Drain();
         }
@@ -154,7 +159,7 @@ static partial class Tests
 
         r = new Rig();
         r.Hello(new string('n', 60));
-        r.Send("alert\tA\tq\u0007t\n5\tfinished");
+        r.Send("alert\tA\tq\u0007t\n5\tfinished\t");
         r.Drain();
         Check("relay: names are cut and cleaned", r.AllPosted == new string('n', 40) + " / qt5: finished");
 
@@ -163,6 +168,93 @@ static partial class Tests
         r.Send(Alert);
         r.Drain();
         Check("relay: empty name is remote", r.AllPosted == "remote / qt5: needs permission");
+    }
+
+    static void TextRelayTests()
+    {
+        const string Question = "alert\tA\tqt5\tquestion\t";
+        const string Head = "server1 / qt5: has a question";
+        const string Smile = "\ud83d\ude00";    // U+1F600, a surrogate pair
+
+        Check("relay: text is the second line", Posts("server1", Question + "Update the installer?") == Head + "\nUpdate the installer?");
+        Check("relay: no text, no line break", Posts("server1", Question) == Head);
+        Check("relay: long text is cut to 200", Posts("server1", Question + new string('t', 300)) == Head + "\n" + new string('t', 200));
+        Check("relay: the cut keeps surrogate pairs whole in text",
+            Posts("server1", Question + new string('t', 199) + Smile + "more") == Head + "\n" + new string('t', 199));
+        Check("relay: a pair that fits stays",
+            Posts("server1", Question + new string('t', 198) + Smile + "more") == Head + "\n" + new string('t', 198) + Smile);
+        Check("relay: the cut keeps surrogate pairs whole in names",
+            Posts(new string('n', 39) + Smile + "more", Question) == new string('n', 39) + " / qt5: has a question");
+        Check("relay: control characters leave the text", Posts("server1", Question + "a\u0007b\nc") == Head + "\nabc");
+        Check("relay: only control characters is no text", Posts("server1", Question + "\n\u0007") == Head);
+
+        var r = new Rig();
+        r.Hello();
+        r.Send("alert\tA\tqt5\tpermission");
+        r.Drain();
+        Check("relay: four fields are ignored", r.Tries == 0 && r.Replies.Count == 0);
+    }
+
+    // What one line posts, from a sender of this name.
+    static string Posts(string name, string line)
+    {
+        var r = new Rig();
+        r.Hello(name);
+        r.Send(line);
+        r.Drain();
+        return r.AllPosted;
+    }
+
+    // mstsc's end of a channel; records the writes, or fails every one.
+    class FakeChannel : IWTSVirtualChannel
+    {
+        public readonly List<string> Written = new List<string>();
+        public bool Broken;
+
+        public int Write(uint size, IntPtr buffer, IntPtr reserved)
+        {
+            if (Broken) throw new InvalidOperationException();
+            byte[] data = new byte[size];
+            Marshal.Copy(buffer, data, 0, data.Length);
+            Written.Add(Encoding.UTF8.GetString(data));
+            return 0;
+        }
+
+        public int Close() { return 0; }
+    }
+
+    static void Receive(ChannelCallback callback, string line)
+    {
+        byte[] data = Encoding.UTF8.GetBytes(line);
+        IntPtr buffer = Marshal.AllocHGlobal(data.Length);
+        try
+        {
+            Marshal.Copy(data, 0, buffer, data.Length);
+            callback.OnDataReceived((uint)data.Length, buffer);
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    static void ReplyQueueTests()
+    {
+        var relay = new Relay(text => true);
+        var replies = new ReplyQueue();
+        var clock = Stopwatch.StartNew();
+        var broken = new FakeChannel { Broken = true };
+        var good = new FakeChannel();
+        foreach (FakeChannel channel in new[] { broken, good })
+        {
+            var callback = new ChannelCallback(channel, relay, clock, replies);
+            Receive(callback, "hello\t1\tS\tserver1");
+            Receive(callback, "beat");
+        }
+        Check("channel: nothing is written inside the callback", good.Written.Count == 0);
+        bool quiet = true;
+        try { replies.Flush(); }
+        catch (InvalidOperationException) { quiet = false; }
+        Check("channel: a failing write does not disturb the others", quiet && string.Join("|", good.Written) == "beat");
+        replies.Flush();
+        Check("channel: a reply is written once", good.Written.Count == 1);
     }
 
     static void SignalRelayTests()

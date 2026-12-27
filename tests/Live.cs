@@ -54,10 +54,12 @@ static class Live
     const string SettingsKey = @"Software\claude-notifier-plugin";
     static readonly string[] Keys = { AddInKey, ClsidKey, SettingsKey };
     const string Project = "\u043f\u0440\u043e\u0435\u043a\u0442";
+    const string Text = "\u043f\u0440\u0438\u0432\u0435\u0442";
 
     static readonly string Exe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "plugin.exe");
     static readonly BlockingCollection<string> posts = new BlockingCollection<string>();    // "path body"
     static volatile int status = 200;
+    static int skipped;
 
     [DllImport("ole32.dll")]
     static extern int CoCreateInstance(ref Guid clsid, IntPtr outer, int context, ref Guid iid,
@@ -79,7 +81,7 @@ static class Live
         try
         {
             Checks(start);
-            Console.WriteLine("all passed");
+            Console.WriteLine(skipped == 0 ? "all passed" : "passed, " + skipped + " skipped");
             return 0;
         }
         catch (Exception e)
@@ -123,19 +125,19 @@ static class Live
         string written = NextWrite(mstsc, 5);
         Check("3 it answers a beat", written == "beat", written);
 
-        Send(channel, "alert\tfirst\t" + Project + "\tpermission");
+        Send(channel, "alert\tfirst\t" + Project + "\tpermission\t" + Text);
         post = NextPost(5);
-        Check("4 an alert is posted with its name intact", post == "/test server1 / " + Project + ": needs permission", post);
+        Check("4 an alert is posted with its name intact", post == "/test server1 / " + Project + ": needs permission\n" + Text, post);
         written = NextWrite(mstsc, 5);
         Check("4 then it is acknowledged", written == "ack\tfirst", written);
 
         status = 500;
-        Send(channel, "alert\tsecond\tqt5\tfinished");
+        Send(channel, "alert\tsecond\tqt5\tfinished\t");
         post = NextPost(5);
         written = NextWrite(mstsc, 3);
         Check("5 a refused post gives no ack", post == "/test server1 / qt5: finished" && written == null, post + ", " + written);
         status = 200;
-        Send(channel, "alert\tsecond\tqt5\tfinished");
+        Send(channel, "alert\tsecond\tqt5\tfinished\t");
         Stopwatch silence = Stopwatch.StartNew();
         post = NextPost(5);
         written = NextWrite(mstsc, 5);
@@ -148,7 +150,10 @@ static class Live
             post + " after " + (int)seconds + " s");
 
         if (Process.GetProcessesByName("mstsc").Length > 0)
+        {
             Console.WriteLine("skip 7 a real mstsc is running, so the plugin has to stay");
+            skipped++;
+        }
         else
             Check("7 it ends by itself", servers[0].WaitForExit(70000), "still running");
 
