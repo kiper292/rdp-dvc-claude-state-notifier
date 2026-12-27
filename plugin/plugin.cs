@@ -532,7 +532,9 @@ namespace NotifierPlugin
             try
             {
                 string command = args.Length == 0 ? "" : args[0];
-                if (string.Equals(command, "-Embedding", StringComparison.OrdinalIgnoreCase)) return Serve();
+                if (string.Equals(command, "-Embedding", StringComparison.OrdinalIgnoreCase))
+                    return Quietly(Serve, Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "claude-notifier-plugin.log"));
                 if (command == "register" && (args.Length == 2 || args.Length == 3))
                     return Register(args[1], args.Length == 3 ? args[2] : "https://ntfy.sh");
                 if (command == "unregister" && args.Length == 1) return Unregister();
@@ -544,6 +546,18 @@ namespace NotifierPlugin
         }
 
         static void Show(string text) { MessageBox.Show(text, "Claude notifier"); }
+
+        // For what mstsc started: nobody asked for a window, so an exception goes to the log instead.
+        internal static int Quietly(Func<int> serve, string log)
+        {
+            try { return serve(); }
+            catch (Exception e)
+            {
+                try { File.WriteAllText(log, DateTime.Now + "\r\n" + e); }
+                catch (Exception) { }
+                return 1;
+            }
+        }
 
         static int Register(string topic, string server)
         {

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -51,6 +52,7 @@ static partial class Tests
         TextRelayTests();
         ReplyQueueTests();
         LimitTests();
+        ServingTests();
     }
 
     static void AlertRelayTests()
@@ -391,6 +393,24 @@ static partial class Tests
         relay.Receive(link, "hello\t1\t" + id + "\t", now);
         relay.Receive(link, "beat", now);
         return replies.Count > 0;
+    }
+
+    // What plugin.exe does when mstsc started it and something goes wrong.
+    static void ServingTests()
+    {
+        string log = Path.Combine(Path.GetTempPath(), "claude-notifier-test-" + Guid.NewGuid().ToString("N") + ".log");
+        try
+        {
+            Check("serving: its exit code is passed on", NotifierPlugin.Program.Quietly(() => 0, log) == 0 && !File.Exists(log));
+            File.WriteAllText(log, "older");
+            int code = NotifierPlugin.Program.Quietly(() => { throw new InvalidOperationException("broke"); }, log);
+            string text = File.ReadAllText(log);
+            Check("serving: an exception gives 1 and is written over the log",
+                code == 1 && text.Contains("broke") && !text.Contains("older"));
+            Check("serving: a log that cannot be written is ignored",
+                NotifierPlugin.Program.Quietly(() => { throw new InvalidOperationException(); }, Path.GetTempPath()) == 1);
+        }
+        finally { File.Delete(log); }
     }
 
     static void SignalRelayTests()
