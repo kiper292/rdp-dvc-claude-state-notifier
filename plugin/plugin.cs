@@ -608,20 +608,35 @@ namespace NotifierPlugin
             catch (Exception) { return false; }
         }
 
+        // Leaves both as they are unless both are there.
+        static void ReadSettings(ref string topic, ref string server)
+        {
+            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(SettingsKey))
+            {
+                if (key == null) return;
+                string t = key.GetValue("Topic") as string, s = key.GetValue("Server") as string;
+                if (t == null || s == null) return;
+                topic = t;
+                server = s;
+            }
+        }
+
         // Serves mstsc until there is none left and nothing more to tell the phone.
         static int Serve()
         {
-            string topic, server;
-            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(SettingsKey))
-            {
-                if (key == null) return 1;
-                topic = key.GetValue("Topic") as string;
-                server = key.GetValue("Server") as string;
-            }
-            if (topic == null || server == null) return 1;
+            string topic = null, server = null;
+            ReadSettings(ref topic, ref server);
+            if (topic == null) return 1;
 
             Stopwatch clock = Stopwatch.StartNew();
-            Relay relay = new Relay(text => Post(server, topic, text));
+            // Read again at each post, so that a later register counts while we still run. If that
+            // fails, the values of before serve.
+            Relay relay = new Relay(text =>
+            {
+                try { ReadSettings(ref topic, ref server); }
+                catch (Exception) { }
+                return Post(server, topic, text);
+            });
             Guid clsid = new Guid(Clsid);
             int cookie;
             // local server, for many clients, suspended until resumed

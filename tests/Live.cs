@@ -183,6 +183,14 @@ static class Live
         written = NextWrite(mstsc, 5);
         Check("4 then it is acknowledged", written == "ack\tfirst", written);
 
+        SetTopic("other");                      // what register does while the plugin runs
+        Send(channel, "alert\tmoved\tqt5\tfinished\t");
+        post = NextPost(5);
+        written = NextWrite(mstsc, 5);
+        Check("4 a changed topic is used from the next post",
+            post == "/other office / qt5: finished" && written == "ack\tmoved", post + ", " + written);
+        SetTopic("test");
+
         hold = 5000;
         Send(channel, "alert\tslow\tqt5\tquestion\t");
         post = NextPost(5);
@@ -224,6 +232,11 @@ static class Live
         code = Run("unregister");
         Check("8 unregister removes the three keys", code == 0 && !Keys.Any(Exists),
             "exit " + code + ", left: " + string.Join(", ", Keys.Where(Exists)));
+    }
+
+    static void SetTopic(string topic)
+    {
+        using (RegistryKey key = Registry.CurrentUser.OpenSubKey(SettingsKey, true)) key.SetValue("Topic", topic);
     }
 
     static void Cleanup(DateTime start)
