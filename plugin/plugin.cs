@@ -103,6 +103,43 @@ namespace NotifierPlugin
         }
     }
 
+    // The name of the mstsc connection, from the title of its window.
+    public static class Connection
+    {
+        [DllImport("rpcrt4.dll")] static extern int I_RpcBindingInqLocalClientPID(IntPtr binding, out uint pid);
+
+        // The title is "<name> - <address> - Remote Desktop Connection", or without the name, and the
+        // last part is localized. The name may hold " - " itself, so the parts are counted from the end.
+        public static string NameOf(string windowTitle)
+        {
+            string[] parts = (windowTitle ?? "").Split(new[] { " - " }, StringSplitOptions.None);
+            if (parts.Length < 2) return "";
+            return string.Join(" - ", parts, 0, Math.Max(1, parts.Length - 2));
+        }
+
+        // The process that made the COM call being served; 0 if unknown.
+        internal static int Caller()
+        {
+            try
+            {
+                uint pid;
+                return I_RpcBindingInqLocalClientPID(IntPtr.Zero, out pid) == 0 ? (int)pid : 0;
+            }
+            catch (Exception) { return 0; }
+        }
+
+        // "" if unknown: no such process, no window yet, or no access to it.
+        internal static string Of(int process)
+        {
+            if (process == 0) return "";
+            try
+            {
+                using (Process p = Process.GetProcessById(process)) return NameOf(p.MainWindowTitle);
+            }
+            catch (Exception) { return ""; }
+        }
+    }
+
     // One per open channel.
     public class Link
     {
@@ -110,6 +147,9 @@ namespace NotifierPlugin
         internal Sender Sender;                 // null until a hello arrived
 
         public Link(Action<string> reply) { this.reply = reply; }
+
+        // The name of the mstsc connection; null or empty while unknown.
+        public string Connection { get; set; }
 
         internal void Reply(string line)
         {
@@ -122,7 +162,8 @@ namespace NotifierPlugin
     // One remote PC, the same one across channels.
     class Sender
     {
-        public string Name;
+        public string Name;                     // its own name, "" if it has none
+        public Link Link;                       // the channel of its last hello
         public long Heard;
         public bool Lost;
     }
@@ -255,7 +296,7 @@ namespace NotifierPlugin
             Sender sender;
             if (!senders.TryGetValue(id, out sender)) senders[id] = sender = new Sender();
             sender.Name = Clean(name, NameLength);
-            if (sender.Name == "") sender.Name = "remote";
+            sender.Link = link;
             link.Sender = sender;
         }
 
@@ -272,7 +313,7 @@ namespace NotifierPlugin
                 alert.Link = link;
                 return null;
             }
-            string from = link.Sender.Name + (project == "" ? "" : " / " + project);
+            string from = NameOf(link.Sender) + (project == "" ? "" : " / " + project);
             string message = from + ": " + phrase + (text == "" ? "" : "\n" + text);
             alert = new Alert { Id = id, Text = message, Link = link };
             unposted[id] = alert;
@@ -282,7 +323,15 @@ namespace NotifierPlugin
 
         void Say(Sender sender, string what, long now)
         {
-            own.Enqueue(new Own { Text = sender.Name + ": " + what, Created = now, Due = now });
+            own.Enqueue(new Own { Text = NameOf(sender) + ": " + what, Created = now, Due = now });
+        }
+
+        // The name a message starts with, as it is now.
+        static string NameOf(Sender sender)
+        {
+            if (sender.Name != "") return sender.Name;
+            string connection = Clean(sender.Link.Connection ?? "", NameLength);
+            return connection == "" ? "remote" : connection;
         }
 
         // Own messages are queued as they are created, so the oldest is at the head.
@@ -336,7 +385,8 @@ namespace NotifierPlugin
             callback = null;
             try
             {
-                callback = new ChannelCallback(channel, relay, clock, replies);
+                // mstsc is the caller only during this call.
+                callback = new ChannelCallback(channel, relay, clock, replies, Connection.Caller());
                 accept = true;
                 return Com.Ok;
             }
@@ -351,12 +401,14 @@ namespace NotifierPlugin
         readonly Relay relay;
         readonly Stopwatch clock;
         readonly Link link;
+        readonly int client;                    // the process of mstsc, 0 if unknown
 
-        public ChannelCallback(IWTSVirtualChannel channel, Relay relay, Stopwatch clock, ReplyQueue replies)
+        public ChannelCallback(IWTSVirtualChannel channel, Relay relay, Stopwatch clock, ReplyQueue replies, int client)
         {
             this.channel = channel;
             this.relay = relay;
             this.clock = clock;
+            this.client = client;
             link = new Link(line => replies.Add(() => Write(line)));
         }
 
@@ -366,6 +418,8 @@ namespace NotifierPlugin
             {
                 byte[] data = new byte[size];
                 Marshal.Copy(buffer, data, 0, data.Length);
+                // Looked for until it is known, and outside the relay's lock.
+                if (string.IsNullOrEmpty(link.Connection)) link.Connection = Connection.Of(client);
                 relay.Receive(link, Encoding.UTF8.GetString(data), clock.ElapsedMilliseconds);
                 return Com.Ok;
             }

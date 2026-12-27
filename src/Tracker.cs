@@ -65,7 +65,8 @@ class Identity
         return id;
     }
 
-    // The first line of name.txt; the computer name is never used, the phone service is public.
+    // The first line of name.txt, "" without one: the main PC then uses the name of the connection. The
+    // computer name is never used, the phone service is public.
     static string LoadName(string path)
     {
         string name = "";
@@ -77,6 +78,6 @@ class Identity
             }
         }
         catch (Exception) { }
-        return name == "" ? "remote" : name;
+        return name;
     }
 }

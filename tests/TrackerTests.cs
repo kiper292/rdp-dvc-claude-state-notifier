@@ -28,14 +28,14 @@ static partial class Tests
         try
         {
             Identity a = Identity.Load(dir), b = Identity.Load(dir);
-            Check("identity: no files: name is remote", a.Name == "remote");
+            Check("identity: no files: no name", a.Name == "");
             Check("identity: the sender id is kept", a.SenderId.Length == 32 && a.SenderId == b.SenderId);
 
             string name = Path.Combine(dir, "name.txt");
             File.WriteAllText(name, "  server1  \r\nsecond\r\n", new UTF8Encoding(true));
             Check("identity: first line of name.txt, BOM and spaces removed", Identity.Load(dir).Name == "server1");
             File.WriteAllText(name, "  \r\nsecond\r\n");
-            Check("identity: blank name.txt: remote", Identity.Load(dir).Name == "remote");
+            Check("identity: blank name.txt: no name", Identity.Load(dir).Name == "");
 
             // A sender.txt that cannot be written: a directory is in its place.
             string sender = Path.Combine(dir, "sender.txt");
@@ -52,6 +52,7 @@ static partial class Tests
         Check("status: not connected", Status.Text("server1", false, false) == "server1: not connected");
         Check("status: not connected wins over stuck", Status.Text("server1", false, true) == "server1: not connected");
         Check("status: stuck", Status.Text("server1", true, true) == "server1: phone service not reachable");
+        Check("status: without a name", Status.Text("", true, false) == "Claude notifier: connected");
         Check("status: the tooltip is at most 63 characters",
             Status.Tooltip(Status.Text(new string('n', 40), true, true)).Length == 63);
     }

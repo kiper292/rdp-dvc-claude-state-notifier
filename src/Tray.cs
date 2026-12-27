@@ -12,7 +12,8 @@ static class Status
 
     public static string Text(string name, bool connected, bool stuck)
     {
-        return name + ": " + (!connected ? "not connected" : stuck ? "phone service not reachable" : "connected");
+        return (name == "" ? "Claude notifier" : name) + ": " +
+            (!connected ? "not connected" : stuck ? "phone service not reachable" : "connected");
     }
 
     public static string Tooltip(string text) { return Names.Clean(text, TooltipLength); }

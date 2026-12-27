@@ -10,6 +10,7 @@ using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Windows.Forms;
 using Microsoft.Win32;
 using NotifierPlugin;
 
@@ -46,6 +47,52 @@ public class FakeMstsc : IWTSVirtualChannelManager, IWTSListener, IWTSVirtualCha
     public int Close() { return 0; }
 }
 
+// What the plugin takes for the window of mstsc: off the screen, never active, not in the taskbar.
+class TitleWindow : Form
+{
+    public TitleWindow()
+    {
+        StartPosition = FormStartPosition.Manual;
+        Location = new System.Drawing.Point(-20000, -20000);
+        Size = new System.Drawing.Size(200, 100);
+    }
+
+    protected override bool ShowWithoutActivation { get { return true; } }
+
+    // A tool window has no taskbar button. ShowInTaskbar = false would give it an owner instead, and
+    // an owned window is not the main window of its process.
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams p = base.CreateParams;
+            p.ExStyle |= 0x80 | 0x08000000;         // WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE
+            return p;
+        }
+    }
+
+    // On a thread of its own, which pumps its messages.
+    public static TitleWindow Open(string title)
+    {
+        TitleWindow window = null;
+        ManualResetEventSlim shown = new ManualResetEventSlim();
+        Thread thread = new Thread(() =>
+        {
+            window = new TitleWindow { Text = title };
+            window.Shown += (s, e) => shown.Set();
+            Application.Run(window);
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        if (!shown.Wait(10000)) throw new Exception("FAIL the test window did not open");
+        return window;
+    }
+
+    public void Retitle(string title) { Invoke(new Action(() => Text = title)); }
+
+    public void Shut() { if (!IsDisposed) Invoke(new Action(Close)); }
+}
+
 static class Live
 {
     const string Server = "http://localhost:18766";
@@ -61,6 +108,7 @@ static class Live
     static volatile int status = 200;
     static volatile int hold;                   // how long ntfy sits on a post before answering, in ms
     static int skipped;
+    static TitleWindow window;
 
     [DllImport("ole32.dll")]
     static extern int CoCreateInstance(ref Guid clsid, IntPtr outer, int context, ref Guid iid,
@@ -121,14 +169,17 @@ static class Live
         IWTSVirtualChannelCallback channel = null;
         hr = Within(10, () => mstsc.Callback.OnNewChannelConnection(mstsc, null, out accept, out channel));
         Check("3 it accepts the channel", hr == 0 && accept && channel != null, "0x" + hr.ToString("X8"));
-        Send(channel, "hello\t1\tsender\tserver1");
+        // No name from the remote PC, and none in the window title yet.
+        window = TitleWindow.Open("Remote Desktop Connection");
+        Send(channel, "hello\t1\tsender\t");
         Send(channel, "beat");
         string written = NextWrite(mstsc, 5);
         Check("3 it answers a beat", written == "beat", written);
+        window.Retitle("office - 10.0.0.1:3389 - Remote Desktop Connection");
 
         Send(channel, "alert\tfirst\t" + Project + "\tpermission\t" + Text);
         post = NextPost(5);
-        Check("4 an alert is posted with its name intact", post == "/test server1 / " + Project + ": needs permission\n" + Text, post);
+        Check("4 an alert is posted with the connection's name", post == "/test office / " + Project + ": needs permission\n" + Text, post);
         written = NextWrite(mstsc, 5);
         Check("4 then it is acknowledged", written == "ack\tfirst", written);
 
@@ -138,7 +189,7 @@ static class Live
         Send(channel, "beat");
         written = NextWrite(mstsc, 1);
         Check("4 a beat is answered while a post is under way",
-            post == "/test server1 / qt5: has a question" && written == "beat", post + ", " + written);
+            post == "/test office / qt5: has a question" && written == "beat", post + ", " + written);
         written = NextWrite(mstsc, 10);
         Check("4 the slow post is acknowledged afterwards", written == "ack\tslow", written);
         hold = 0;
@@ -147,18 +198,19 @@ static class Live
         Send(channel, "alert\tsecond\tqt5\tfinished\t");
         post = NextPost(5);
         written = NextWrite(mstsc, 3);
-        Check("5 a refused post gives no ack", post == "/test server1 / qt5: finished" && written == null, post + ", " + written);
+        Check("5 a refused post gives no ack", post == "/test office / qt5: finished" && written == null, post + ", " + written);
         status = 200;
+        window.Shut();                          // the name that was read stays
         Send(channel, "alert\tsecond\tqt5\tfinished\t");
         Stopwatch silence = Stopwatch.StartNew();
         post = NextPost(5);
         written = NextWrite(mstsc, 5);
         Check("5 the same alert again is posted and acknowledged",
-            post == "/test server1 / qt5: finished" && written == "ack\tsecond", post + ", " + written);
+            post == "/test office / qt5: finished" && written == "ack\tsecond", post + ", " + written);
 
         post = NextPost(75);
         double seconds = silence.Elapsed.TotalSeconds;
-        Check("6 silence is reported after a minute", post == "/test server1: signal lost" && seconds > 55,
+        Check("6 silence is reported after a minute", post == "/test office: signal lost" && seconds > 55,
             post + " after " + (int)seconds + " s");
 
         if (Process.GetProcessesByName("mstsc").Length > 0)
@@ -176,6 +228,8 @@ static class Live
 
     static void Cleanup(DateTime start)
     {
+        try { if (window != null) window.Shut(); }
+        catch (Exception e) { Console.WriteLine("cleanup: " + e.Message); }
         try { Run("unregister"); }
         catch (Exception e) { Console.WriteLine("cleanup: " + e.Message); }
         foreach (string key in Keys.Where(Exists))
@@ -281,8 +335,8 @@ static class Live
                 HttpListenerContext context = http.GetContext();
                 MemoryStream body = new MemoryStream();
                 context.Request.InputStream.CopyTo(body);
+                int code = status;                      // before the test hears of the post
                 posts.Add(context.Request.Url.AbsolutePath + " " + Encoding.UTF8.GetString(body.ToArray()));
-                int code = status;
                 Thread.Sleep(hold);
                 context.Response.StatusCode = code;
                 context.Response.Close();

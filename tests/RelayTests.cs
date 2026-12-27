@@ -47,6 +47,7 @@ static partial class Tests
         AlertRelayTests();
         InputRelayTests();
         SignalRelayTests();
+        ConnectionNameTests();
         TextRelayTests();
         ReplyQueueTests();
     }
@@ -172,6 +173,46 @@ static partial class Tests
         Check("relay: empty name is remote", r.AllPosted == "remote / qt5: needs permission");
     }
 
+    static void ConnectionNameTests()
+    {
+        const string End = " - Remote Desktop Connection";
+        Check("title: the name of the connection", Connection.NameOf("office - 10.0.0.1:3389" + End) == "office");
+        Check("title: without a name, the address", Connection.NameOf("10.0.0.5" + End) == "10.0.0.5");
+        Check("title: a name with a dash stays whole", Connection.NameOf("office - 2 - 10.0.0.1" + End) == "office - 2");
+        Check("title: no connection",
+            Connection.NameOf("Remote Desktop Connection") == "" && Connection.NameOf("") == "" && Connection.NameOf(null) == "");
+
+        Check("relay: a sender without a name gets the connection's", AlertFrom("office", "") == "office / qt5: needs permission");
+        Check("relay: the sender's own name wins", AlertFrom("office", "server1") == "server1 / qt5: needs permission");
+        Check("relay: neither name is remote",
+            AlertFrom(null, "") == "remote / qt5: needs permission" && AlertFrom("", "") == "remote / qt5: needs permission");
+        Check("relay: the connection's name is cut and cleaned",
+            AlertFrom("a\u0007" + new string('n', 60), "") == "a" + new string('n', 39) + " / qt5: needs permission");
+
+        var r = new Rig();
+        r.Link.Connection = "";
+        r.Hello("");
+        r.Link.Connection = "office";
+        r.Send("beat");
+        r.Send(Alert);
+        r.Drain();
+        r.Relay.Tick(60000);
+        r.Drain(60000);
+        Check("relay: a name known later is used from then on",
+            r.AllPosted == "office / qt5: needs permission|office: signal lost");
+    }
+
+    // What an alert posts, on a connection and from a sender of these names.
+    static string AlertFrom(string connection, string name)
+    {
+        var r = new Rig();
+        r.Link.Connection = connection;
+        r.Hello(name);
+        r.Send(Alert);
+        r.Drain();
+        return r.AllPosted;
+    }
+
     static void TextRelayTests()
     {
         const string Question = "alert\tA\tqt5\tquestion\t";
@@ -252,7 +293,7 @@ static partial class Tests
         var good = new FakeChannel();
         foreach (FakeChannel channel in new[] { broken, good })
         {
-            var callback = new ChannelCallback(channel, relay, clock, replies);
+            var callback = new ChannelCallback(channel, relay, clock, replies, 0);
             Receive(callback, "hello\t1\tS\tserver1");
             Receive(callback, "beat");
         }
