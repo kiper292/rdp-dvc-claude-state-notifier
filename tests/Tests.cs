@@ -13,6 +13,7 @@ static partial class Tests
     static int Main()
     {
         RelayTests();
+        ProtocolTests();
         Console.WriteLine(failures == 0 ? "all passed" : failures + " failed");
         return failures == 0 ? 0 : 1;
     }
