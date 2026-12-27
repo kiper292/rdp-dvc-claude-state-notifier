@@ -72,6 +72,9 @@ static class Rules
             case "PermissionRequest":
                 // Only noted: the user may not have to answer it, the notification tells.
                 request = Describe(ev);
+                // The main agent asks for another tool only once its question is answered, and no
+                // tool event may have said so.
+                if (!ev.ContainsKey("agent_id") && !QuestionTools.Contains(Text(ev, "tool_name"))) question = false;
                 break;
             case "Notification":
                 // A question also sends a permission_prompt a little later; that is not news.

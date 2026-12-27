@@ -14,6 +14,7 @@ static partial class Tests
         ProjectTests();
         TextTests();
         PermissionTextTests();
+        LostPromptTests();
         KeptTextTests();
     }
 
@@ -367,8 +368,30 @@ static partial class Tests
             Session after = Rules.Apply(before, Parse(bash), 7);
             Check("permission request alone changes nothing, " + before.State + " " + before.Reason,
                 after.State == before.State && after.Alert == before.Alert && after.AlertAt == before.AlertAt && after.Reason == before.Reason
-                && after.Text == before.Text && after.Question == before.Question && after.DoneAfter == before.DoneAfter);
+                && after.Text == before.Text && !after.Question && after.DoneAfter == before.DoneAfter);
         }
+    }
+
+    // A question answered without a tool event must not hide the permission prompt that follows.
+    static void LostPromptTests()
+    {
+        const string Noted = "Bash: build";
+        string bash = Request("Bash", "{'description':'build'}");
+
+        Session asked = Run(Prompt, Plan);
+        Session next = Rules.Apply(Rules.Apply(asked, Parse(bash), 7), Parse(Permission), 7);
+        Check("lost prompt: another tool's request makes the permission prompt new",
+            next.AlertAt > asked.AlertAt && next.Reason == "permission" && next.Text == Noted);
+
+        foreach (string own in new[] { "ExitPlanMode", "AskUserQuestion" })
+        {
+            Session same = Rules.Apply(Rules.Apply(asked, Parse(Request(own, "{}")), 7), Parse(Permission), 7);
+            Check("lost prompt: the request of " + own + " itself is no news", same.AlertAt == asked.AlertAt && same.Reason == "plan");
+        }
+
+        string sub = bash.Replace("'tool_name'", "'agent_id':'a1','tool_name'");
+        Session other = Rules.Apply(Rules.Apply(asked, Parse(sub), 7), Parse(Permission), 7);
+        Check("lost prompt: a subagent's request is no news", other.AlertAt == asked.AlertAt && other.Reason == "plan");
     }
 
     static void KeptTextTests()
