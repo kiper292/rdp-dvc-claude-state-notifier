@@ -210,6 +210,9 @@ class Store
         this.alive = alive;
     }
 
+    // The state folder.
+    public string Dir { get { return dir; } }
+
     public void HandleEvent(string json, int pid, string projectDir = "")
     {
         Dictionary<string, object> ev;

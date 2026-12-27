@@ -1,5 +1,7 @@
-// Who this PC is, and how text that goes on the channel is cleaned.
+// Who this PC is, how text that goes on the channel or into the menu is cleaned, and what the
+// sessions mean for the menu and the phone.
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 
@@ -25,6 +27,19 @@ static class Names
         if (s.Length > max) s.Length = max > 0 && char.IsHighSurrogate(s[max - 1]) ? max - 1 : max;
         return s.ToString().TrimEnd(' ');
     }
+
+    public const int ProjectLength = 40;
+
+    // The last part of the folder's path.
+    public static string Project(string path)
+    {
+        string folder = (path ?? "").TrimEnd('\\', '/');
+        string last = Clean(folder.Substring(folder.LastIndexOfAny(new[] { '\\', '/' }) + 1), ProjectLength);
+        return last == "" ? "unknown" : last;
+    }
+
+    // A single & in a menu only underlines the next letter.
+    public static string MenuText(string text) { return text.Replace("&", "&&"); }
 }
 
 class Identity
@@ -79,5 +94,93 @@ class Identity
         }
         catch (Exception) { }
         return name;
+    }
+}
+
+// One session in the menu.
+class Row
+{
+    public string Name, Text;
+    public bool Waiting;
+}
+
+// Turns the live sessions into menu rows and queues a message for each new alert.
+// Used by one thread only.
+class Tracker
+{
+    // The plugin's words for the reasons: the menu says what the phone says.
+    static readonly Dictionary<string, string> Waits = new Dictionary<string, string>
+    {
+        { "question", "has a question" },
+        { "plan", "has a plan to approve" },
+        { "permission", "needs permission" },
+        { "input", "needs your input" },
+        { "error", "stopped by an API error" }
+    };
+
+    readonly Outbox outbox;
+    // The last alert of every session ever seen: one that is missed once does not alert again.
+    readonly Dictionary<string, long> alerted = new Dictionary<string, long>();
+    Dictionary<string, string> names = new Dictionary<string, string>();     // of the live sessions
+    bool started;       // what is there at the first update is old news
+
+    public Tracker(Outbox outbox)
+    {
+        this.outbox = outbox;
+        SendText = true;
+    }
+
+    // Whether alerts carry what Claude said.
+    public bool SendText { get; set; }
+
+    public IList<Row> Update(IList<Session> live, long now)
+    {
+        // A session keeps its name while it lives, so those that have one go first.
+        var kept = new Dictionary<string, string>();
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Session s in live)
+        {
+            string name;
+            if (!names.TryGetValue(s.Id, out name)) continue;
+            kept[s.Id] = name;
+            used.Add(name);
+        }
+        names = kept;
+
+        var rows = new List<Row>();
+        foreach (Session s in live)
+        {
+            string name;
+            if (!names.TryGetValue(s.Id, out name)) names[s.Id] = name = Free(Names.Project(s.Project), used);
+            rows.Add(new Row { Name = name, Text = Describe(s), Waiting = s.State == State.Waiting });
+
+            long last;
+            alerted.TryGetValue(s.Id, out last);
+            if (s.AlertAt <= last) continue;
+            alerted[s.Id] = s.AlertAt;
+            if (started) outbox.Add(name, s.Reason, SendText ? s.Text : "", now);
+        }
+        started = true;
+        return rows;
+    }
+
+    // The project's name, numbered if another session has it.
+    static string Free(string project, HashSet<string> used)
+    {
+        for (int i = 1; ; i++)
+        {
+            string number = i == 1 ? "" : " (" + i + ")";
+            string name = Names.Clean(project, Names.ProjectLength - number.Length) + number;
+            if (used.Add(name)) return name;
+        }
+    }
+
+    static string Describe(Session s)
+    {
+        if (s.State == State.Idle) return "idle";
+        if (s.State == State.Working) return "working";
+        if (s.State == State.Done) return "finished";
+        string words;
+        return Waits.TryGetValue(s.Reason, out words) ? words : Waits["input"];
     }
 }

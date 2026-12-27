@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -10,6 +11,10 @@ static partial class Tests
         NameTests();
         IdentityTests();
         StatusTests();
+        ProjectNameTests();
+        TrackerAlertTests();
+        RowTests();
+        ColourTests();
     }
 
     static void NameTests()
@@ -55,5 +60,123 @@ static partial class Tests
         Check("status: without a name", Status.Text("", true, false) == "Claude notifier: connected");
         Check("status: the tooltip is at most 63 characters",
             Status.Tooltip(Status.Text(new string('n', 40), true, true)).Length == 63);
+    }
+
+    static void ProjectNameTests()
+    {
+        Check("project name: the last folder", Names.Project(@"C:\trunk\qt5") == "qt5");
+        Check("project name: forward slashes and one at the end", Names.Project("C:/trunk/qt5/") == "qt5");
+        Check("project name: a drive", Names.Project(@"C:\") == "C:");
+        Check("project name: empty", Names.Project("") == "unknown");
+        Check("project name: one line, at most 40 characters",
+            Names.Project(@"C:\a" + "\t" + new string('b', 60)) == "a " + new string('b', 38));
+        Check("menu text: a single & is shown", Names.MenuText("R&D") == "R&&D");
+    }
+
+    // A session as the store would return it.
+    static Session Live(string id, string project, State state = State.Working, long alertAt = 0, string reason = "", string text = "")
+    {
+        return new Session { Id = id, Project = project, State = state, AlertAt = alertAt, Reason = reason, Text = text };
+    }
+
+    class TrackerRig
+    {
+        public readonly Outbox Outbox = new Outbox();
+        public readonly Tracker Tracker;
+        public IList<Row> Rows;
+
+        public TrackerRig() { Tracker = new Tracker(Outbox); }
+
+        // What this update queued: project, reason and text of each alert.
+        public string Update(params Session[] live)
+        {
+            Rows = Tracker.Update(live, 0);
+            var queued = new List<string>();
+            foreach (string line in Outbox.Due(0, true))
+            {
+                string[] f = line.Split('\t');
+                queued.Add(f[2] + "|" + f[3] + "|" + f[4]);
+                Outbox.Ack(f[1]);
+            }
+            return string.Join(";", queued);
+        }
+
+        public string Names { get { return string.Join(";", Rows.Select(r => r.Name)); } }
+    }
+
+    static void TrackerAlertTests()
+    {
+        const string Qt = @"C:\trunk\qt5";
+        var t = new TrackerRig();
+        Check("tracker: an alert that is there at the start is not queued",
+            t.Update(Live("a", Qt, State.Done, 5, "finished")) == "");
+        Check("tracker: a new alert is queued",
+            t.Update(Live("a", Qt, State.Waiting, 6, "permission", "Bash: build")) == "qt5|permission|Bash: build");
+        Check("tracker: and only once", t.Update(Live("a", Qt, State.Waiting, 6, "permission", "Bash: build")) == "");
+
+        t.Tracker.SendText = false;
+        Check("tracker: without the text the field is empty",
+            t.Update(Live("a", Qt, State.Waiting, 7, "question", "Which one?")) == "qt5|question|");
+        t.Tracker.SendText = true;
+
+        Check("tracker: a new session that began with an alert",
+            t.Update(Live("a", Qt, State.Waiting, 7, "question"), Live("b", @"C:\docs", State.Done, 1, "finished")) == "docs|finished|");
+        Check("tracker: an alert already hidden by more work", t.Update(Live("a", Qt, State.Working, 8, "finished")) == "qt5|finished|");
+        t.Update();
+        Check("tracker: a session missing once and back", t.Update(Live("a", Qt, State.Working, 8, "finished")) == "");
+        // A time limit is applied on reading only, so the next event brings the older time back.
+        t.Update(Live("a", Qt, State.Working, 3, "finished"));
+        Check("tracker: an older time does not make it new again", t.Update(Live("a", Qt, State.Done, 8, "finished")) == "");
+    }
+
+    static void RowTests()
+    {
+        var t = new TrackerRig();
+        Session first = Live("a", @"C:\trunk\qt5"), second = Live("b", @"D:\QT5");
+        t.Update(first, second);
+        Check("tracker: two sessions in the same folder", t.Names == "qt5;QT5 (2)");
+        t.Update(second);
+        Check("tracker: the second keeps its name", t.Names == "QT5 (2)");
+        t.Update(second, Live("c", @"C:\trunk\qt5"));
+        Check("tracker: a new one takes the free name", t.Names == "QT5 (2);qt5");
+        second.AlertAt = 1;
+        second.Reason = "finished";
+        Check("tracker: the alert has the name of the row", t.Update(second) == "QT5 (2)|finished|");
+
+        t = new TrackerRig();
+        string folder = @"C:\" + new string('n', 50);
+        t.Update(Live("a", folder), Live("b", folder));
+        Check("tracker: a long folder name is cut to 40", t.Rows[0].Name == new string('n', 40));
+        Check("tracker: the number survives the cut", t.Rows[1].Name == new string('n', 36) + " (2)");
+
+        t = new TrackerRig();
+        t.Update(Live("a", "a", State.Idle), Live("b", "b", State.Working), Live("c", "c", State.Done, 0, "finished"),
+            Live("d", "d", State.Waiting, 0, "permission"));
+        Check("tracker: row texts", string.Join(";", t.Rows.Select(r => r.Text)) == "idle;working;finished;needs permission");
+        Check("tracker: only the waiting row is waiting", string.Join(";", t.Rows.Select(r => r.Waiting ? "1" : "0")) == "0;0;0;1");
+
+        foreach (string reason in new[] { "finished", "question", "plan", "permission", "input", "error" })
+        {
+            var r = new Rig();
+            r.Hello();
+            r.Send("alert\tA\tqt5\t" + reason + "\t");
+            r.Drain();
+            t = new TrackerRig();
+            t.Update(Live("a", "qt5", reason == "finished" ? State.Done : State.Waiting, 0, reason));
+            Check("tracker: same words as the plugin for " + reason, r.AllPosted == "server1 / qt5: " + t.Rows[0].Text);
+        }
+    }
+
+    static void ColourTests()
+    {
+        bool ok = true;
+        foreach (bool connected in new[] { false, true })
+            foreach (bool stuck in new[] { false, true })
+                foreach (bool waiting in new[] { false, true })
+                {
+                    Colour expected = !connected || stuck ? Colour.Grey : waiting ? Colour.Yellow : Colour.Blue;
+                    ok &= Status.Colour(connected, stuck, waiting) == expected;
+                }
+        Check("status: grey if messages do not get through, else yellow if waiting, else blue", ok);
     }
 }

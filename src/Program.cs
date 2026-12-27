@@ -33,13 +33,14 @@ static class Program
             if (!first) return;
             Application.EnableVisualStyles();
 
-            Identity identity = Identity.Load(StateDir());
+            string dir = StateDir();
+            Identity identity = Identity.Load(dir);
             Stopwatch watch = Stopwatch.StartNew();
             Func<long> clock = () => watch.ElapsedMilliseconds;
             var outbox = new Outbox();
             var channel = new ChannelThread(new Protocol(identity.SenderId, identity.Name, outbox), clock);
             channel.Start();
-            using (var tray = new Tray(identity.Name, outbox, channel, clock)) Application.Run(tray);
+            using (var tray = new Tray(identity.Name, new Store(dir), outbox, channel, clock)) Application.Run(tray);
             channel.Stop();
         }
     }
