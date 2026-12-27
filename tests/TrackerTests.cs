@@ -15,6 +15,7 @@ static partial class Tests
         TrackerAlertTests();
         RowTests();
         ColourTests();
+        ReadingTests();
     }
 
     static void NameTests()
@@ -178,5 +179,42 @@ static partial class Tests
                     ok &= Status.Colour(connected, stuck, waiting) == expected;
                 }
         Check("status: grey if messages do not get through, else yellow if waiting, else blue", ok);
+    }
+
+    static void ReadingTests()
+    {
+        const string Said = "server1: error, see error.log";
+        Check("status: an error wins", Status.Text("server1", true, false, true) == Said
+            && Status.Text("server1", false, true, true) == Said);
+        Check("status: the tooltip keeps the end of an error",
+            Status.Tooltip(Status.Text(new string('n', 40), true, false, true)).EndsWith("error, see error.log"));
+        Check("status: grey after an error", Status.Colour(true, false, true, true) == Colour.Grey);
+
+        var written = new List<Exception>();
+        var reading = new Reading(written.Add);
+        Action fine = () => { };
+        Action bug = () => { throw new InvalidOperationException(); };
+        Action busy = () => { throw new IOException(); };
+        Action denied = () => { throw new UnauthorizedAccessException(); };
+
+        reading.Try(bug, 0);
+        Check("reading: an unexpected exception fails at once", reading.Failed && written.Count == 1);
+        reading.Try(busy, 500);
+        Check("reading: and lasts until a read succeeds", reading.Failed);
+        reading.Try(fine, 1000);
+        Check("reading: a read that succeeds ends it", !reading.Failed);
+
+        written.Clear();
+        reading.Try(busy, 2000);
+        reading.Try(denied, 31999);
+        Check("reading: a file in the way only skips the tick", !reading.Failed && written.Count == 0);
+        reading.Try(busy, 32000);
+        Check("reading: not for 30 s", reading.Failed && written.Count == 1 && written[0] is IOException);
+        reading.Try(fine, 32500);
+        reading.Try(denied, 40000);
+        reading.Try(denied, 69999);
+        Check("reading: the 30 s start over after a success", !reading.Failed);
+        reading.Try(denied, 70000);
+        Check("reading: access denied for 30 s too", reading.Failed);
     }
 }

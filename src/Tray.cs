@@ -16,18 +16,58 @@ static class Status
 {
     const int TooltipLength = 63;       // the most a tray icon takes
 
-    public static string Text(string name, bool connected, bool stuck)
+    // error: the sessions cannot be read, so nothing else that could be said counts.
+    public static string Text(string name, bool connected, bool stuck, bool error = false)
     {
         return (name == "" ? "Claude notifier" : name) + ": " +
-            (!connected ? "not connected" : stuck ? "phone service not reachable" : "connected");
+            (error ? "error, see error.log" : !connected ? "not connected" : stuck ? "phone service not reachable" : "connected");
     }
 
     public static string Tooltip(string text) { return Names.Clean(text, TooltipLength); }
 
     // Grey: messages do not get through, which matters more than a session that waits.
-    public static Colour Colour(bool connected, bool stuck, bool waiting)
+    public static Colour Colour(bool connected, bool stuck, bool waiting, bool error = false)
     {
-        return !connected || stuck ? global::Colour.Grey : waiting ? global::Colour.Yellow : global::Colour.Blue;
+        return error || !connected || stuck ? global::Colour.Grey : waiting ? global::Colour.Yellow : global::Colour.Blue;
+    }
+}
+
+// Whether the sessions can still be read. A file that is in the way for a moment is nothing; one that
+// stays in the way, or any other exception, is an error until a read succeeds.
+class Reading
+{
+    const long Patience = 30000;
+
+    readonly Action<Exception> writeDown;
+    long? inTheWaySince;
+
+    public Reading(Action<Exception> writeDown) { this.writeDown = writeDown; }
+
+    public bool Failed { get; private set; }
+
+    public void Try(Action read, long now)
+    {
+        try
+        {
+            read();
+            inTheWaySince = null;
+            Failed = false;
+        }
+        catch (IOException e) { InTheWay(e, now); }
+        catch (UnauthorizedAccessException e) { InTheWay(e, now); }
+        catch (Exception e) { Fail(e); }
+    }
+
+    void InTheWay(Exception e, long now)
+    {
+        if (inTheWaySince == null) inTheWaySince = now;
+        if (now - inTheWaySince >= Patience) Fail(e);
+    }
+
+    void Fail(Exception e)
+    {
+        Failed = true;
+        writeDown(e);
     }
 }
 
@@ -45,6 +85,7 @@ class Tray : ApplicationContext
     readonly string textOff;            // this file is there while the text is not to be sent
     IList<Row> rows = new Row[0];
     bool failed;                        // an unexpected error has been written down
+    readonly Reading reading;
 
     readonly Icon grey = Dot(Color.FromArgb(0x80, 0x80, 0x80));
     readonly Icon blue = Dot(Color.FromArgb(0x1E, 0x6F, 0xFF));
@@ -64,6 +105,7 @@ class Tray : ApplicationContext
         this.outbox = outbox;
         this.channel = channel;
         this.clock = clock;
+        reading = new Reading(WriteDown);
         textOff = Path.Combine(store.Dir, "text-off");
         tracker = new Tracker(outbox) { SendText = !TextIsOff() };
 
@@ -92,16 +134,15 @@ class Tray : ApplicationContext
     // Reads the sessions, queues their alerts and brings the icon and the tooltip up to date.
     void Tick()
     {
+        // A failed read tries again at the next tick.
+        reading.Try(() => rows = tracker.Update(store.Load(), clock()), clock());
+        // On its own, so that a failed read never leaves an old colour.
         try
         {
-            try { rows = tracker.Update(store.Load(), clock()); }
-            catch (IOException) { }                     // the next tick tries again
-            catch (UnauthorizedAccessException) { }
-
             bool connected = channel.Connected, stuck = outbox.Stuck(clock());
-            Colour colour = Status.Colour(connected, stuck, rows.Any(r => r.Waiting));
+            Colour colour = Status.Colour(connected, stuck, rows.Any(r => r.Waiting), reading.Failed);
             icon.Icon = colour == Colour.Grey ? grey : colour == Colour.Yellow ? yellow : blue;
-            icon.Text = Status.Tooltip(Status.Text(name, connected, stuck));
+            icon.Text = Status.Tooltip(Status.Text(name, connected, stuck, reading.Failed));
         }
         // A mistake in this program. Left to Windows Forms it would bring up a dialog twice a second,
         // so the first one is written down and the program goes on.
@@ -120,7 +161,7 @@ class Tray : ApplicationContext
     // Brings the status line and the rows of the sessions up to date.
     void Fill()
     {
-        status.Text = Names.MenuText(Status.Text(name, channel.Connected, outbox.Stuck(clock())));
+        status.Text = Names.MenuText(Status.Text(name, channel.Connected, outbox.Stuck(clock()), reading.Failed));
 
         const int first = 2;        // after the status line and its separator
         while (menu.Items[first] != rowsEnd)
