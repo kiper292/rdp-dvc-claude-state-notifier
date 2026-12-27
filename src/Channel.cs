@@ -8,7 +8,8 @@ using System.Text;
 using System.Threading;
 
 // Overlapped reads and writes on the file handle of one open channel. It does not close the handle.
-// A thread of its own reads until the channel fails or this is disposed.
+// A thread of its own reads until the channel fails or this is disposed. Write and Dispose belong to
+// one thread.
 class ChannelIo : IDisposable
 {
     const int WriteLimit = 5000, ReadSize = 4096;
@@ -210,19 +211,23 @@ class ChannelThread
             IList<string> lines = protocol.Opened(clock());
             using (var io = new ChannelIo(handle, line => protocol.Received(line, clock()), stop))
             {
-                while (!io.Broken && !protocol.Dead(clock()))
+                // Not open any more before the wait for the reader that disposing is.
+                try
                 {
-                    foreach (string line in lines)
-                        if (!io.Write(line)) return;
-                    open = true;
-                    if (stop.WaitOne(Round)) return;
-                    lines = protocol.Tick(clock());
+                    while (!io.Broken && !protocol.Dead(clock()))
+                    {
+                        foreach (string line in lines)
+                            if (!io.Write(line)) return;
+                        open = true;
+                        if (stop.WaitOne(Round)) return;
+                        lines = protocol.Tick(clock());
+                    }
                 }
+                finally { open = false; }
             }
         }
         finally
         {
-            open = false;
             WTSVirtualChannelClose(channel);
         }
     }
