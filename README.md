@@ -18,7 +18,7 @@ Should I also update the installer?
 |---|---|
 | Plugin for the main PC | works in tests with stand-ins for mstsc and ntfy |
 | Channel and tray icon on the remote PC | work in tests with a stand-in for the channel |
-| The whole way through a real mstsc connection | **not confirmed yet** |
+| The whole way through a real mstsc connection | a test message arrives; long idle times and reconnects not confirmed yet |
 | Messages from Claude Code sessions, through its hooks | **not built yet** |
 
 So for now the tray icon can only send a test message.
