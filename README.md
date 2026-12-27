@@ -1,7 +1,7 @@
 # claude-notifier
 
 Phone notifications from [Claude Code](https://claude.com/claude-code) on a remote Windows PC that you
-reach over Remote Desktop and that cannot reach the internet itself.
+reach over Remote Desktop and that cannot reach a phone service itself.
 
 The remote PC passes short messages through the RDP connection you already have, in a dynamic virtual
 channel (DVC). A small plugin on your own PC hands them to [ntfy](https://ntfy.sh), which shows them on
@@ -22,13 +22,13 @@ claude-notifier.exe  ->  RDP channel  ->  plugin.exe  ->  ntfy  ->  phone
 - **Remote PC:** `claude-notifier.exe` is a tray icon without a window. It keeps the channel open and
   sends a message again until it is confirmed.
 - **Main PC:** mstsc starts `plugin.exe` when you connect. It confirms a message only once ntfy has
-  accepted it, and ends by itself after the last connection.
+  accepted it, and ends by itself about a minute after the last connection.
 
 Nothing has to be installed on either PC, and no admin rights are needed.
 
 | Tray icon | Meaning |
 |---|---|
-| grey | messages are not getting through: no channel, or one has waited over 30 seconds |
+| grey | messages are not getting through: no channel, one has waited over 30 seconds, or one was lost. After a lost one, the next message that gets through turns it blue again |
 | blue | connected |
 | yellow | connected, and a session is waiting for you |
 
@@ -110,7 +110,9 @@ on the remote PC and restart the tray program.
 
 ### Update or move
 
-- **Main PC:** close all mstsc windows before you replace `plugin.exe`. If you move it, register it again.
+- **Main PC:** close all mstsc windows and wait until `signal lost` has arrived, about a minute. Until then
+  `plugin.exe` is still running and Windows locks the file. Then replace it. If you move it, register it
+  again.
 - **Remote PC:** choose `Exit` in the tray menu before you build, because Windows locks a running program.
   If you move the folder, update the path in the hooks and in the shortcut.
 
@@ -125,7 +127,7 @@ on the remote PC and restart the tray program.
 
 **Main PC**
 
-1. Close all mstsc windows.
+1. Close all mstsc windows and wait about a minute, until `signal lost` has arrived.
 2. Run `.\plugin.exe unregister`. This removes everything it wrote to the registry.
 3. Delete `plugin.exe`.
 
@@ -164,8 +166,9 @@ The channel is called `claude-notifier`. Each write is one message in UTF-8, wit
 
 Reasons: `finished`, `question`, `plan`, `permission`, `input`, `error`, `test`.
 
-An unconfirmed alert is sent again every 15 seconds and dropped after 10 minutes. The plugin never posts
-the same id twice.
+An unconfirmed alert is sent again every 15 seconds and dropped after 10 minutes. The plugin remembers the
+ids it has posted, so an alert that is sent again does not normally reach the phone twice. It can if ntfy
+accepted it but answered too late. Messages over 1000 bytes are ignored.
 
 ## Tests
 
