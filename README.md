@@ -104,8 +104,8 @@ The compiler is part of Windows. The result is `bin\claude-notifier.exe` for the
 
 ### Name
 
-Messages start with the first part of the mstsc window title: the name of the `.rdp` file, or the address
-you typed. To use another name, write it into the first line of `%LOCALAPPDATA%\claude-notifier\name.txt`
+Messages start with the name of the connection in the mstsc window title: the name of the `.rdp` file, or
+the address you typed. If it cannot be read, they start with `remote`. To use another name, write it into the first line of `%LOCALAPPDATA%\claude-notifier\name.txt`
 on the remote PC and restart the tray program.
 
 ### Update or move
