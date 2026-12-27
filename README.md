@@ -28,7 +28,7 @@ Nothing has to be installed on either PC, and no admin rights are needed.
 
 | Tray icon | Meaning |
 |---|---|
-| grey | messages are not getting through: no channel, one has waited over 30 seconds, or one was lost. After a lost one, the next message that gets through turns it blue again |
+| grey | messages are not getting through: no channel, one has waited over 30 seconds, or one was lost. After a lost one, the next message that gets through turns it blue again. Also if the sessions cannot be read: the menu then says so |
 | blue | connected |
 | yellow | connected, and a session is waiting for you |
 
@@ -110,9 +110,8 @@ on the remote PC and restart the tray program.
 
 ### Update or move
 
-- **Main PC:** close all mstsc windows and wait until `signal lost` has arrived, about a minute. Until then
-  `plugin.exe` is still running and Windows locks the file. Then replace it. If you move it, register it
-  again.
+- **Main PC:** close all mstsc windows and wait until `plugin.exe` is gone from Task Manager, a little over a
+  minute. Until then Windows locks the file. Then replace it. If you move it, register it again.
 - **Remote PC:** choose `Exit` in the tray menu before you build, because Windows locks a running program.
   If you move the folder, update the path in the hooks and in the shortcut.
 
@@ -127,7 +126,7 @@ on the remote PC and restart the tray program.
 
 **Main PC**
 
-1. Close all mstsc windows and wait about a minute, until `signal lost` has arrived.
+1. Close all mstsc windows and wait until `plugin.exe` is gone from Task Manager, a little over a minute.
 2. Run `.\plugin.exe unregister`. This removes everything it wrote to the registry.
 3. Delete `plugin.exe`.
 
