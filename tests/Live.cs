@@ -59,6 +59,7 @@ static class Live
     static readonly string Exe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "plugin.exe");
     static readonly BlockingCollection<string> posts = new BlockingCollection<string>();    // "path body"
     static volatile int status = 200;
+    static volatile int hold;                   // how long ntfy sits on a post before answering, in ms
     static int skipped;
 
     [DllImport("ole32.dll")]
@@ -130,6 +131,17 @@ static class Live
         Check("4 an alert is posted with its name intact", post == "/test server1 / " + Project + ": needs permission\n" + Text, post);
         written = NextWrite(mstsc, 5);
         Check("4 then it is acknowledged", written == "ack\tfirst", written);
+
+        hold = 5000;
+        Send(channel, "alert\tslow\tqt5\tquestion\t");
+        post = NextPost(5);
+        Send(channel, "beat");
+        written = NextWrite(mstsc, 1);
+        Check("4 a beat is answered while a post is under way",
+            post == "/test server1 / qt5: has a question" && written == "beat", post + ", " + written);
+        written = NextWrite(mstsc, 10);
+        Check("4 the slow post is acknowledged afterwards", written == "ack\tslow", written);
+        hold = 0;
 
         status = 500;
         Send(channel, "alert\tsecond\tqt5\tfinished\t");
@@ -269,9 +281,11 @@ static class Live
                 HttpListenerContext context = http.GetContext();
                 MemoryStream body = new MemoryStream();
                 context.Request.InputStream.CopyTo(body);
-                context.Response.StatusCode = status;
-                context.Response.Close();
                 posts.Add(context.Request.Url.AbsolutePath + " " + Encoding.UTF8.GetString(body.ToArray()));
+                int code = status;
+                Thread.Sleep(hold);
+                context.Response.StatusCode = code;
+                context.Response.Close();
             }
         }
         catch (Exception) { }                   // the listener was closed

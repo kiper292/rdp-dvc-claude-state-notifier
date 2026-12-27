@@ -77,17 +77,24 @@ namespace NotifierPlugin
     }
 
     // Writes on their way to mstsc. It might not serve one made inside a COM callback until the
-    // callback returns, so the callbacks only queue them and the main loop writes.
+    // callback returns, so the callbacks only queue them. One thread of its own writes: the main
+    // loop can sit in a post for longer than the notifier waits for a beat.
     public class ReplyQueue
     {
-        readonly ConcurrentQueue<Action> writes = new ConcurrentQueue<Action>();
+        readonly BlockingCollection<Action> writes = new BlockingCollection<Action>();
 
-        public void Add(Action write) { writes.Enqueue(write); }
+        public void Add(Action write) { writes.Add(write); }
 
-        public void Flush()
+        public void Start()
         {
-            Action write;
-            while (writes.TryDequeue(out write))
+            Thread writer = new Thread(Run) { IsBackground = true };
+            writer.SetApartmentState(ApartmentState.MTA);
+            writer.Start();
+        }
+
+        void Run()
+        {
+            foreach (Action write in writes.GetConsumingEnumerable())
             {
                 // A channel that is gone needs no answer: the notifier asks again on the next one.
                 try { write(); }
@@ -516,6 +523,7 @@ namespace NotifierPlugin
             Stopwatch clock = Stopwatch.StartNew();
             Relay relay = new Relay(text => Post(server, topic, text));
             ReplyQueue replies = new ReplyQueue();
+            replies.Start();
             Guid clsid = new Guid(Clsid);
             int cookie;
             // local server, for many clients, suspended until resumed
@@ -529,9 +537,7 @@ namespace NotifierPlugin
                 try
                 {
                     relay.Tick(clock.ElapsedMilliseconds);
-                    replies.Flush();
                     relay.Work(clock.ElapsedMilliseconds);
-                    replies.Flush();                    // the ack of what was just posted
                     // continuous, and while connected the system is required: no idle sleep
                     SetThreadExecutionState(relay.Connected ? 0x80000001u : 0x80000000u);
 

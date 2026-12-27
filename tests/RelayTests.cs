@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using NotifierPlugin;
 
 static partial class Tests
@@ -208,15 +210,21 @@ static partial class Tests
     // mstsc's end of a channel; records the writes, or fails every one.
     class FakeChannel : IWTSVirtualChannel
     {
-        public readonly List<string> Written = new List<string>();
-        public bool Broken;
+        public readonly ConcurrentQueue<string> Written = new ConcurrentQueue<string>();
+        public bool Broken, Background;
+        public ApartmentState Apartment;
+        public int Thread;
 
         public int Write(uint size, IntPtr buffer, IntPtr reserved)
         {
             if (Broken) throw new InvalidOperationException();
             byte[] data = new byte[size];
             Marshal.Copy(buffer, data, 0, data.Length);
-            Written.Add(Encoding.UTF8.GetString(data));
+            System.Threading.Thread writer = System.Threading.Thread.CurrentThread;
+            Thread = writer.ManagedThreadId;
+            Apartment = writer.GetApartmentState();
+            Background = writer.IsBackground;
+            Written.Enqueue(Encoding.UTF8.GetString(data));
             return 0;
         }
 
@@ -249,12 +257,11 @@ static partial class Tests
             Receive(callback, "beat");
         }
         Check("channel: nothing is written inside the callback", good.Written.Count == 0);
-        bool quiet = true;
-        try { replies.Flush(); }
-        catch (InvalidOperationException) { quiet = false; }
-        Check("channel: a failing write does not disturb the others", quiet && string.Join("|", good.Written) == "beat");
-        replies.Flush();
-        Check("channel: a reply is written once", good.Written.Count == 1);
+        replies.Start();
+        SpinWait.SpinUntil(() => good.Written.Count > 0, 5000);
+        Check("channel: a failing write does not disturb the others", string.Join("|", good.Written) == "beat");
+        Check("channel: the writer is a background MTA thread of its own",
+            good.Background && good.Apartment == ApartmentState.MTA && good.Thread != Thread.CurrentThread.ManagedThreadId);
     }
 
     static void SignalRelayTests()
