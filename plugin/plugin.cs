@@ -3,7 +3,6 @@
 //   plugin.exe register <topic> [server]
 //   plugin.exe unregister
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -76,17 +75,23 @@ namespace NotifierPlugin
         [PreserveSig] int OnClose();
     }
 
-    // Writes on their way to mstsc. It might not serve one made inside a COM callback until the
-    // callback returns, so the callbacks only queue them. One thread of its own writes: the main
-    // loop can sit in a post for longer than the notifier waits for a beat.
+    // The writes of one channel on their way to mstsc, in order. It might not serve one made inside a
+    // COM callback until the callback returns, so the callbacks only queue them. A thread of its own
+    // writes: the main loop can sit in a post for longer than the notifier waits for a beat, and a
+    // write that blocks must not hold up another channel. The thread ends when nothing is left to write.
     public class ReplyQueue
     {
-        readonly BlockingCollection<Action> writes = new BlockingCollection<Action>();
+        readonly Queue<Action> writes = new Queue<Action>();    // also the lock
+        bool writing;                                           // a thread is at work on them
 
-        public void Add(Action write) { writes.Add(write); }
-
-        public void Start()
+        public void Add(Action write)
         {
+            lock (writes)
+            {
+                writes.Enqueue(write);
+                if (writing) return;
+                writing = true;
+            }
             Thread writer = new Thread(Run) { IsBackground = true };
             writer.SetApartmentState(ApartmentState.MTA);
             writer.Start();
@@ -94,8 +99,18 @@ namespace NotifierPlugin
 
         void Run()
         {
-            foreach (Action write in writes.GetConsumingEnumerable())
+            while (true)
             {
+                Action write;
+                lock (writes)
+                {
+                    if (writes.Count == 0)
+                    {
+                        writing = false;
+                        return;
+                    }
+                    write = writes.Dequeue();
+                }
                 // A channel that is gone needs no answer: the notifier asks again on the next one.
                 try { write(); }
                 catch (Exception) { }
@@ -373,13 +388,11 @@ namespace NotifierPlugin
     {
         readonly Relay relay;
         readonly Stopwatch clock;
-        readonly ReplyQueue replies;
 
-        public Plugin(Relay relay, Stopwatch clock, ReplyQueue replies)
+        public Plugin(Relay relay, Stopwatch clock)
         {
             this.relay = relay;
             this.clock = clock;
-            this.replies = replies;
         }
 
         public int Initialize(IWTSVirtualChannelManager manager)
@@ -404,7 +417,7 @@ namespace NotifierPlugin
             try
             {
                 // mstsc is the caller only during this call.
-                callback = new ChannelCallback(channel, relay, clock, replies, Connection.Caller());
+                callback = new ChannelCallback(channel, relay, clock, Connection.Caller());
                 accept = true;
                 return Com.Ok;
             }
@@ -419,10 +432,11 @@ namespace NotifierPlugin
         readonly Relay relay;
         readonly Stopwatch clock;
         readonly Link link;
+        readonly ReplyQueue replies = new ReplyQueue();
         readonly int client;                    // the process of mstsc, 0 if unknown
         const uint MessageLimit = 1000;         // in bytes; no line of the notifier is as long
 
-        public ChannelCallback(IWTSVirtualChannel channel, Relay relay, Stopwatch clock, ReplyQueue replies, int client)
+        public ChannelCallback(IWTSVirtualChannel channel, Relay relay, Stopwatch clock, int client)
         {
             this.channel = channel;
             this.relay = relay;
@@ -467,13 +481,11 @@ namespace NotifierPlugin
     {
         readonly Relay relay;
         readonly Stopwatch clock;
-        readonly ReplyQueue replies;
 
-        public Factory(Relay relay, Stopwatch clock, ReplyQueue replies)
+        public Factory(Relay relay, Stopwatch clock)
         {
             this.relay = relay;
             this.clock = clock;
-            this.replies = replies;
         }
 
         public int CreateInstance(IntPtr outer, ref Guid iid, out IntPtr instance)
@@ -482,7 +494,7 @@ namespace NotifierPlugin
             try
             {
                 if (outer != IntPtr.Zero) return unchecked((int)0x80040110);    // CLASS_E_NOAGGREGATION
-                IntPtr unknown = Marshal.GetIUnknownForObject(new Plugin(relay, clock, replies));
+                IntPtr unknown = Marshal.GetIUnknownForObject(new Plugin(relay, clock));
                 try { return Marshal.QueryInterface(unknown, ref iid, out instance); }
                 finally { Marshal.Release(unknown); }
             }
@@ -596,12 +608,10 @@ namespace NotifierPlugin
 
             Stopwatch clock = Stopwatch.StartNew();
             Relay relay = new Relay(text => Post(server, topic, text));
-            ReplyQueue replies = new ReplyQueue();
-            replies.Start();
             Guid clsid = new Guid(Clsid);
             int cookie;
             // local server, for many clients, suspended until resumed
-            Marshal.ThrowExceptionForHR(Com.CoRegisterClassObject(ref clsid, new Factory(relay, clock, replies), 4, 1 | 4, out cookie));
+            Marshal.ThrowExceptionForHR(Com.CoRegisterClassObject(ref clsid, new Factory(relay, clock), 4, 1 | 4, out cookie));
             Marshal.ThrowExceptionForHR(Com.CoResumeClassObjects());
 
             long look = 60000;                          // when to ask next whether we are still needed

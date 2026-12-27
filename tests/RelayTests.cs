@@ -256,13 +256,17 @@ static partial class Tests
         public bool Broken, Background;
         public ApartmentState Apartment;
         public int Thread;
+        public Thread Writer;
+        public ManualResetEventSlim Block;              // a write stays inside until this is set
 
         public int Write(uint size, IntPtr buffer, IntPtr reserved)
         {
             if (Broken) throw new InvalidOperationException();
+            if (Block != null) Block.Wait(20000);
             byte[] data = new byte[size];
             Marshal.Copy(buffer, data, 0, data.Length);
             System.Threading.Thread writer = System.Threading.Thread.CurrentThread;
+            Writer = writer;
             Thread = writer.ManagedThreadId;
             Apartment = writer.GetApartmentState();
             Background = writer.IsBackground;
@@ -288,22 +292,48 @@ static partial class Tests
     static void ReplyQueueTests()
     {
         var relay = new Relay(text => true);
-        var replies = new ReplyQueue();
         var clock = Stopwatch.StartNew();
         var broken = new FakeChannel { Broken = true };
         var good = new FakeChannel();
         foreach (FakeChannel channel in new[] { broken, good })
         {
-            var callback = new ChannelCallback(channel, relay, clock, replies, 0);
+            var callback = new ChannelCallback(channel, relay, clock, 0);
             Receive(callback, "hello\t1\tS\tserver1");
             Receive(callback, "beat");
         }
-        Check("channel: nothing is written inside the callback", good.Written.Count == 0);
-        replies.Start();
         SpinWait.SpinUntil(() => good.Written.Count > 0, 5000);
         Check("channel: a failing write does not disturb the others", string.Join("|", good.Written) == "beat");
         Check("channel: the writer is a background MTA thread of its own",
             good.Background && good.Apartment == ApartmentState.MTA && good.Thread != Thread.CurrentThread.ManagedThreadId);
+        BlockedChannelTest();
+    }
+
+    static void BlockedChannelTest()
+    {
+        var relay = new Relay(text => true);
+        var clock = Stopwatch.StartNew();
+        var gate = new ManualResetEventSlim();
+        var stuck = new FakeChannel { Block = gate };
+        var good = new FakeChannel();
+        var first = new ChannelCallback(stuck, relay, clock, 0);
+        var second = new ChannelCallback(good, relay, clock, 0);
+        Receive(first, "hello\t1\tS1\tserver1");
+        Receive(first, "beat");
+        Receive(second, "hello\t1\tS2\tserver2");
+        Receive(second, "beat");
+        Receive(second, Alert);
+        relay.Work(0);
+        Receive(second, "beat");
+        SpinWait.SpinUntil(() => good.Written.Count >= 3, 5000);
+        Check("channel: a blocked write holds up no other channel, order kept",
+            string.Join("|", good.Written) == "beat|ack\tA|beat" && stuck.Written.Count == 0);
+        Check("channel: no thread stays when all is written", good.Writer != null && good.Writer.Join(5000));
+        Receive(first, Alert.Replace("\tA\t", "\tB\t"));
+        relay.Work(0);
+        gate.Set();
+        SpinWait.SpinUntil(() => stuck.Written.Count >= 2, 5000);
+        Check("channel: the blocked one gets its replies afterwards, in order",
+            string.Join("|", stuck.Written) == "beat|ack\tB");
     }
 
     static void LimitTests()
@@ -313,7 +343,7 @@ static partial class Tests
         {
             int posts = 0;
             var relay = new Relay(text => { posts++; return true; });
-            var callback = new ChannelCallback(new FakeChannel(), relay, Stopwatch.StartNew(), new ReplyQueue(), 0);
+            var callback = new ChannelCallback(new FakeChannel(), relay, Stopwatch.StartNew(), 0);
             Receive(callback, "hello\t1\tS\tserver1");
             Receive(callback, Alert + new string('t', size - Alert.Length));
             relay.Work(0);
