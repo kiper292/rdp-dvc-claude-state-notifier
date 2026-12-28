@@ -1,0 +1,39 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File build.ps1
+
+      - name: Run tests
+        shell: powershell
+        run: .\bin\tests.exe
+
+      - name: Package release
+        shell: powershell
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $staging = "dist/claude-notifier-$version"
+          New-Item -ItemType Directory -Force $staging | Out-Null
+          Copy-Item bin/claude-notifier.exe, bin/plugin.exe, README.md, LICENSE, THIRD-PARTY-NOTICES.txt $staging
+          Compress-Archive -Path "$staging/*" -DestinationPath "dist/claude-notifier-$version.zip"
+
+      - name: Create GitHub release
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = "dist/claude-notifier-$($env:GITHUB_REF_NAME.TrimStart('v')).zip"
+          gh release create $env:GITHUB_REF_NAME $zip --title $env:GITHUB_REF_NAME --generate-notes
