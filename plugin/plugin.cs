@@ -325,6 +325,9 @@ namespace NotifierPlugin
                     foreach (KeyValuePair<string, object> field in fields)
                         if (!Set(kind, field.Key, field.Value)) Wrong(entry.Key + ", " + field.Key);
             }
+            // An unknown name may be a mistyped "server": then the default could be the wrong one.
+            if (!root.ContainsKey("server") && root.Any(e => e.Key != "topic" && !kinds.ContainsKey(e.Key) &&
+                !(e.Value is Dictionary<string, object>))) server = null;
         }
 
         // The text of a plugin.json with the settings it lacks, such as those of a newer version. Null if
@@ -883,7 +886,7 @@ namespace NotifierPlugin
             Stopwatch clock = Stopwatch.StartNew();
             // Read again at each post, so that a change counts while we still run. Without a valid topic
             // and server the last ones serve; if there are none yet, the message waits for them.
-            Target target = null;
+            Target target = Format.Read(FormatFile).Target;
             Relay relay = new Relay(message =>
             {
                 Format format = Format.Read(FormatFile);

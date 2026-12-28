@@ -191,7 +191,7 @@ static class Live
 
         written = File.ReadAllText(FormatFile);
         Check("2 it adds missing settings to plugin.json", written == format.Replace("needs permission", "asks"), written);
-        File.WriteAllText(FormatFile, format);
+        File.Delete(FormatFile);                // the plugin knows the topic since its start
 
         FakeMstsc mstsc = new FakeMstsc();
         hr = Within(10, () => plugin.Initialize(mstsc));

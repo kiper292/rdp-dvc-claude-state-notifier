@@ -376,6 +376,9 @@ static partial class Tests
             string json = "{\"topic\":\"abc\",\"server\":" + server + "}";
             Check("target: wrong server: " + server, TargetOf(json) == null && IsDefault(With(json), "\n\n(plugin.json: check server)"));
         }
+        // Or the messages would go to ntfy.sh instead of the user's own server.
+        foreach (string name in new[] { "sever", "Server" })
+            Check("target: a typo in the name of the server: " + name, TargetOf("{\"topic\":\"abc\",\"" + name + "\":\"https://a\"}") == null);
         Check("target: a mistake elsewhere does not matter", TargetOf("{\"topic\":\"abc\",\"finish\":{}}") == "https://ntfy.sh abc");
 
         string old = "{\"finished\":{\"priority\":5}}";
