@@ -62,6 +62,7 @@ static partial class Tests
         FormatTests();
         ConfigTests();
         CompletedConfigTests();
+        TargetTests();
         ReplyQueueTests();
         LimitTests();
         ServingTests();
@@ -349,6 +350,47 @@ static partial class Tests
 
         foreach (string json in new[] { "", "{", "{\"finish\":{}}", "{\"finished\":{\"priority\":9}}", "{\"finished\":{\"colour\":1}}" })
             Check("complete: a file with a mistake is left alone: " + json, Format.Completed(json) == null);
+    }
+
+    // The server and the topic, as "server topic"; null: nowhere to post to.
+    static string TargetOf(string json)
+    {
+        Target t = new Format(json).Target;
+        return t == null ? null : t.Server + " " + t.Topic;
+    }
+
+    static void TargetTests()
+    {
+        Check("target: none without a file", TargetOf(null) == null);
+        Check("target: an empty topic is no mistake", TargetOf(Format.Defaults) == null && new Format(Format.Defaults).Problem == null);
+        Check("target: the server has a default", TargetOf("{\"topic\":\"abc\"}") == "https://ntfy.sh abc");
+        Check("target: both", TargetOf("{\"server\":\"http://localhost:1\",\"topic\":\"a-B_9\"}") == "http://localhost:1 a-B_9");
+
+        foreach (string topic in new[] { "\"https://ntfy.sh/abc\"", "12345", "null", "\"a b\"", "\"" + new string('a', 65) + "\"" })
+        {
+            string json = "{\"topic\":" + topic + "}";
+            Check("target: wrong topic: " + topic, TargetOf(json) == null && IsDefault(With(json), "\n\n(plugin.json: check topic)"));
+        }
+        foreach (string server in new[] { "\"ntfy.example.com\"", "\"\"", "\"ftp://a\"", "\" https://a\"", "\"https://\"", "5", "null" })
+        {
+            string json = "{\"topic\":\"abc\",\"server\":" + server + "}";
+            Check("target: wrong server: " + server, TargetOf(json) == null && IsDefault(With(json), "\n\n(plugin.json: check server)"));
+        }
+        Check("target: a mistake elsewhere does not matter", TargetOf("{\"topic\":\"abc\",\"finish\":{}}") == "https://ntfy.sh abc");
+
+        string old = "{\"finished\":{\"priority\":5}}";
+        string done = Format.Completed(old);
+        Check("target: the lines are added to an older file", done.StartsWith("{\n  \"server\":     \"https://ntfy.sh\",\n  \"topic\":      \"\",\n  \"finished\":"));
+        done = Format.Completed("{\"topic\":\"abc\",\"server\":\"http://a\"}");
+        Check("target: completing keeps both", TargetOf(done) == "http://a abc" && Format.Completed(done) == null);
+
+        Check("register: new file", TargetOf(Format.Registered(null, "abc", null)) == "https://ntfy.sh abc");
+        done = Format.Registered(old, "abc", "http://a");
+        Check("register: the rest stays", TargetOf(done) == "http://a abc" && With(done).Priority == 5);
+        Check("register: the server stays", TargetOf(Format.Registered(done, "new", null)) == "http://a new");
+        Check("register: both stay", Format.Registered(done, null, null) == done);
+        foreach (string json in new[] { "{", "{\"finish\":{}}", "{\"topic\":\"a b\"}" })
+            Check("register: a file with a mistake is left alone: " + json, Format.Registered(json, "abc", null) == null);
     }
 
     // What one line posts, from a sender of this name.

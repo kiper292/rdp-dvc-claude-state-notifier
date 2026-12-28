@@ -200,7 +200,13 @@ namespace NotifierPlugin
         public bool Markdown;
     }
 
-    // How each kind of message looks: the defaults, and over them what plugin.json says.
+    // Where the messages go.
+    public class Target
+    {
+        public string Server, Topic;
+    }
+
+    // What plugin.json says, over the defaults: where the messages go, and how each kind of them looks.
     public class Format
     {
         class Kind
@@ -212,6 +218,8 @@ namespace NotifierPlugin
 
         // Also what a new plugin.json holds.
         public static readonly string Defaults = @"{
+  'server':     'https://ntfy.sh',
+  'topic':      '',
   'finished':   { 'send': true, 'words': 'finished', 'emoji': 'white_check_mark', 'priority': 3, 'length': 1000, 'markdown': true },
   'question':   { 'send': true, 'words': 'has a question', 'emoji': 'question', 'priority': 3, 'length': 1000, 'markdown': true },
   'plan':       { 'send': true, 'words': 'has a plan to approve', 'emoji': 'clipboard', 'priority': 3, 'length': 1000, 'markdown': true },
@@ -225,12 +233,14 @@ namespace NotifierPlugin
 ".Replace("\r", "").Replace("'", "\"");
 
         readonly Dictionary<string, Kind> kinds = new Dictionary<string, Kind>();
+        string server, topic;                   // null if wrong; the topic is empty until it is set
         string problem;                         // the first thing wrong with plugin.json
 
         // json is null if there is no plugin.json.
         public Format(string json)
         {
-            foreach (string name in Parse(Defaults).Keys) kinds[name] = new Kind();
+            foreach (KeyValuePair<string, object> entry in Parse(Defaults))
+                if (entry.Value is Dictionary<string, object>) kinds[entry.Key] = new Kind();
             Apply(Defaults);
             if (json != null) Apply(json);
         }
@@ -239,6 +249,24 @@ namespace NotifierPlugin
         {
             try { return new Format(File.Exists(path) ? File.ReadAllText(path) : null); }
             catch (Exception) { return new Format(null) { problem = "plugin.json cannot be read" }; }
+        }
+
+        // Null if there is no topic, or if one of the two is wrong: a topic must not go to another server.
+        public Target Target
+        {
+            get { return string.IsNullOrEmpty(topic) || server == null ? null : new Target { Server = server, Topic = topic }; }
+        }
+
+        // Null if nothing is wrong with plugin.json.
+        public string Problem { get { return problem; } }
+
+        public static bool IsTopic(string s) { return s != null && Regex.IsMatch(s, @"^[-_A-Za-z0-9]{1,64}\z"); }
+
+        public static bool IsServer(string s)
+        {
+            Uri uri;
+            return s != null && !s.Any(char.IsWhiteSpace) && Uri.TryCreate(s, UriKind.Absolute, out uri) &&
+                (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) && uri.Host != "";
         }
 
         // Null if messages of this kind are turned off.
@@ -281,7 +309,18 @@ namespace NotifierPlugin
             {
                 Kind kind;
                 var fields = entry.Value as Dictionary<string, object>;
-                if (!kinds.TryGetValue(entry.Key, out kind) || fields == null) Wrong(entry.Key);
+                string value = entry.Value as string;
+                if (entry.Key == "server")
+                {
+                    server = IsServer(value) ? value : null;
+                    if (server == null) Wrong("server");
+                }
+                else if (entry.Key == "topic")
+                {
+                    topic = value == "" || IsTopic(value) ? value : null;
+                    if (topic == null) Wrong("topic");
+                }
+                else if (!kinds.TryGetValue(entry.Key, out kind) || fields == null) Wrong(entry.Key);
                 else
                     foreach (KeyValuePair<string, object> field in fields)
                         if (!Set(kind, field.Key, field.Value)) Wrong(entry.Key + ", " + field.Key);
@@ -295,18 +334,41 @@ namespace NotifierPlugin
             var format = new Format(json);
             if (format.problem != null) return null;
             Dictionary<string, object> has = Parse(json), all = Parse(Defaults);
-            if (all.All(k => has.ContainsKey(k.Key) &&
-                ((Dictionary<string, object>)has[k.Key]).Count == ((Dictionary<string, object>)k.Value).Count)) return null;
+            return all.All(k => has.ContainsKey(k.Key) && Count(has[k.Key]) == Count(k.Value)) ? null : format.Text();
+        }
 
+        // The text of plugin.json with this topic and server. Without a json there is no file yet, and
+        // without one of the two the one in the file stays. Null if the file has a mistake.
+        public static string Registered(string json, string topic, string server)
+        {
+            var format = new Format(json);
+            if (format.problem != null) return null;
+            if (topic != null) format.topic = topic;
+            if (server != null) format.server = server;
+            return format.Text();
+        }
+
+        // How many settings an entry has.
+        static int Count(object entry)
+        {
+            var fields = entry as Dictionary<string, object>;
+            return fields == null ? 1 : fields.Count;
+        }
+
+        string Text()
+        {
             var quote = new JavaScriptSerializer();
+            Func<string, string> start = name => "  " + ("\"" + name + "\":").PadRight(14);
             Func<bool, string> flag = b => b ? "true" : "false";
-            return "{\n" + string.Join(",\n", all.Keys.Select(name =>
+            var lines = new List<string> { start("server") + quote.Serialize(server), start("topic") + quote.Serialize(topic) };
+            foreach (string name in Parse(Defaults).Keys.Where(kinds.ContainsKey))
             {
-                Kind k = format.kinds[name];
-                return "  " + ("\"" + name + "\":").PadRight(14) + "{ \"send\": " + flag(k.Send) +
+                Kind k = kinds[name];
+                lines.Add(start(name) + "{ \"send\": " + flag(k.Send) +
                     ", \"words\": " + quote.Serialize(k.Words) + ", \"emoji\": " + quote.Serialize(k.Emoji) +
-                    ", \"priority\": " + k.Priority + ", \"length\": " + k.Length + ", \"markdown\": " + flag(k.Markdown) + " }";
-            })) + "\n}\n";
+                    ", \"priority\": " + k.Priority + ", \"length\": " + k.Length + ", \"markdown\": " + flag(k.Markdown) + " }");
+            }
+            return "{\n" + string.Join(",\n", lines) + "\n}\n";
         }
 
         void Wrong(string where)
