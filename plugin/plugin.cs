@@ -2,6 +2,7 @@
 // mstsc starts plugin.exe through COM when it connects. By hand:
 //   plugin.exe register <topic> [server]
 //   plugin.exe unregister
+// How the messages look can be changed in plugin.json, next to plugin.exe.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -13,6 +14,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -184,17 +186,138 @@ namespace NotifierPlugin
         public bool Forgotten;                  // made room for another one: has to say hello again
     }
 
+    // Something to tell the phone. The words for the reason come from the Format.
+    public class Message
+    {
+        public string From, Reason, Text;       // the text may be empty
+    }
+
+    // A message as ntfy gets it.
+    public class Note
+    {
+        public string Title, Text, Emoji;
+        public int Priority;
+        public bool Markdown;
+    }
+
+    // How each kind of message looks: the defaults, and over them what plugin.json says.
+    public class Format
+    {
+        class Kind
+        {
+            public bool Send, Markdown;
+            public string Words, Emoji;
+            public int Priority;
+        }
+
+        // Also what a new plugin.json holds.
+        public static readonly string Defaults = @"{
+  'finished':   { 'send': true, 'words': 'finished', 'emoji': 'white_check_mark', 'priority': 3, 'markdown': true },
+  'question':   { 'send': true, 'words': 'has a question', 'emoji': 'question', 'priority': 3, 'markdown': true },
+  'plan':       { 'send': true, 'words': 'has a plan to approve', 'emoji': 'clipboard', 'priority': 3, 'markdown': true },
+  'permission': { 'send': true, 'words': 'needs permission', 'emoji': 'lock', 'priority': 3, 'markdown': false },
+  'input':      { 'send': true, 'words': 'needs your input', 'emoji': 'speech_balloon', 'priority': 3, 'markdown': false },
+  'error':      { 'send': true, 'words': 'stopped by an API error', 'emoji': 'rotating_light', 'priority': 3, 'markdown': false },
+  'test':       { 'send': true, 'words': 'test message', 'emoji': 'bell', 'priority': 3, 'markdown': false },
+  'lost':       { 'send': true, 'words': 'signal lost', 'emoji': 'electric_plug', 'priority': 3, 'markdown': false },
+  'back':       { 'send': true, 'words': 'signal back', 'emoji': 'electric_plug', 'priority': 3, 'markdown': false }
+}
+".Replace("\r", "").Replace("'", "\"");
+
+        readonly Dictionary<string, Kind> kinds = new Dictionary<string, Kind>();
+        string problem;                         // the first thing wrong with plugin.json
+
+        // json is null if there is no plugin.json.
+        public Format(string json)
+        {
+            foreach (string name in Parse(Defaults).Keys) kinds[name] = new Kind();
+            Apply(Defaults);
+            if (json != null) Apply(json);
+        }
+
+        public static Format Read(string path)
+        {
+            try { return new Format(File.Exists(path) ? File.ReadAllText(path) : null); }
+            catch (Exception) { return new Format(null) { problem = "plugin.json cannot be read" }; }
+        }
+
+        // Null if messages of this kind are turned off.
+        public Note Apply(Message m)
+        {
+            Kind kind = kinds[m.Reason];
+            if (!kind.Send) return null;
+            // ntfy wants a text, so without one the words take its place.
+            bool bare = m.Text == "";
+            bool markdown = kind.Markdown && !bare;
+            // The phone would load a picture by itself, from wherever the text says.
+            string text = bare ? kind.Words : markdown ? Regex.Replace(m.Text, @"!+\[", "[") : m.Text;
+            return new Note
+            {
+                Title = m.From + (bare ? "" : ": " + kind.Words),
+                Text = text.Replace('\u2028', '\n') + (problem == null ? "" : "\n\n(" + problem + ")"),
+                Emoji = kind.Emoji,
+                Priority = kind.Priority,
+                Markdown = markdown
+            };
+        }
+
+        static Dictionary<string, object> Parse(string json)
+        {
+            return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+        }
+
+        // Takes over what is valid. A mistake never costs a message, but the messages tell of it.
+        void Apply(string json)
+        {
+            Dictionary<string, object> root = null;
+            try { root = Parse(json); }
+            catch (Exception) { }
+            if (root == null)
+            {
+                problem = "plugin.json is not valid JSON";
+                return;
+            }
+            foreach (KeyValuePair<string, object> entry in root)
+            {
+                Kind kind;
+                var fields = entry.Value as Dictionary<string, object>;
+                if (!kinds.TryGetValue(entry.Key, out kind) || fields == null) Wrong(entry.Key);
+                else
+                    foreach (KeyValuePair<string, object> field in fields)
+                        if (!Set(kind, field.Key, field.Value)) Wrong(entry.Key + ", " + field.Key);
+            }
+        }
+
+        void Wrong(string where)
+        {
+            if (problem == null) problem = "plugin.json: check " + where;
+        }
+
+        static bool Set(Kind kind, string field, object value)
+        {
+            string s = value as string;
+            if (field == "send" && value is bool) kind.Send = (bool)value;
+            else if (field == "markdown" && value is bool) kind.Markdown = (bool)value;
+            else if (field == "words" && s != null && s.Trim() != "" && s.Length <= 100 && !s.Any(char.IsControl)) kind.Words = s;
+            else if (field == "emoji" && s != null && Regex.IsMatch(s, @"^[-+_,A-Za-z0-9]{0,100}\z")) kind.Emoji = s;
+            else if (field == "priority" && value is int && (int)value >= 1 && (int)value <= 5) kind.Priority = (int)value;
+            else return false;
+            return true;
+        }
+    }
+
     // An alert waiting to be posted.
     class Alert
     {
-        public string Id, Text;
+        public string Id;
+        public Message Message;
         public Link Link;                       // where the ack goes: the channel that sent it last
     }
 
     // A message of the plugin itself.
     class Own
     {
-        public string Text;
+        public Message Message;
         public long Created, Due;
     }
 
@@ -205,18 +328,10 @@ namespace NotifierPlugin
         const int NameLength = 40, TextLength = 200;
         const int IdLength = 64, MaxSenders = 32;
 
-        static readonly Dictionary<string, string> Reasons = new Dictionary<string, string>
-        {
-            { "finished", "finished" },
-            { "question", "has a question" },
-            { "plan", "has a plan to approve" },
-            { "permission", "needs permission" },
-            { "input", "needs your input" },
-            { "error", "stopped by an API error" },
-            { "test", "test message" }
-        };
+        // What an alert may be about.
+        static readonly string[] Reasons = { "finished", "question", "plan", "permission", "input", "error", "test" };
 
-        readonly Func<string, bool> post;
+        readonly Func<Message, bool> post;
         readonly object gate = new object();    // never held while calling post or reply
         readonly Dictionary<string, Sender> senders = new Dictionary<string, Sender>();
         readonly Queue<Alert> alerts = new Queue<Alert>();
@@ -224,7 +339,7 @@ namespace NotifierPlugin
         readonly HashSet<string> posted = new HashSet<string>();
         readonly Queue<Own> own = new Queue<Own>();
 
-        public Relay(Func<string, bool> post) { this.post = post; }
+        public Relay(Func<Message, bool> post) { this.post = post; }
 
         public bool Connected { get { lock (gate) return senders.Values.Any(s => !s.Lost); } }
 
@@ -245,7 +360,7 @@ namespace NotifierPlugin
                 if (sender.Lost)
                 {
                     sender.Lost = false;
-                    Say(sender, "signal back", now);
+                    Say(sender, "back", now);
                 }
 
                 if (line == "beat") answer = "beat";
@@ -264,7 +379,7 @@ namespace NotifierPlugin
                 {
                     if (s.Lost || now - s.Heard < LostAfter) continue;
                     s.Lost = true;
-                    Say(s, "signal lost", now);
+                    Say(s, "lost", now);
                 }
             }
         }
@@ -283,7 +398,7 @@ namespace NotifierPlugin
                 else return false;
             }
 
-            bool ok = post(message != null ? message.Text : alert.Text);
+            bool ok = post(message != null ? message.Message : alert.Message);
 
             Link link = null;
             lock (gate)
@@ -336,8 +451,7 @@ namespace NotifierPlugin
         // Returns the answer to give at once, if any.
         string Take(Link link, string id, string project, string reason, string text)
         {
-            string phrase;
-            if (!IsId(id) || !Reasons.TryGetValue(reason, out phrase)) return null;
+            if (!IsId(id) || !Reasons.Contains(reason)) return null;
             if (posted.Contains(id)) return "ack\t" + id;
 
             Alert alert;
@@ -347,16 +461,16 @@ namespace NotifierPlugin
                 return null;
             }
             string from = NameOf(link.Sender) + (project == "" ? "" : " / " + project);
-            string message = from + ": " + phrase + (text == "" ? "" : "\n" + text);
-            alert = new Alert { Id = id, Text = message, Link = link };
+            alert = new Alert { Id = id, Message = new Message { From = from, Reason = reason, Text = text }, Link = link };
             unposted[id] = alert;
             alerts.Enqueue(alert);
             return null;
         }
 
-        void Say(Sender sender, string what, long now)
+        void Say(Sender sender, string reason, long now)
         {
-            own.Enqueue(new Own { Text = NameOf(sender) + ": " + what, Created = now, Due = now });
+            var message = new Message { From = NameOf(sender), Reason = reason, Text = "" };
+            own.Enqueue(new Own { Message = message, Created = now, Due = now });
         }
 
         // The name a message starts with, as it is now.
@@ -576,7 +690,8 @@ namespace NotifierPlugin
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(AddInKey))
                 key.SetValue("Name", Clsid);
 
-            if (Post(server, topic, "notifier installed")) return 0;
+            WriteFormat();
+            if (Post(server, topic, new Note { Title = "Claude notifier", Text = "notifier installed", Emoji = "bell", Priority = 3 })) return 0;
             Show("The plugin is registered, but the test message could not be sent to " + server + ".");
             return 1;
         }
@@ -589,7 +704,29 @@ namespace NotifierPlugin
         }
 
         // True once the server has accepted the message. Never throws.
-        static bool Post(string server, string topic, string text)
+        // Next to plugin.exe, so that it can be found.
+        static string FormatFile
+        {
+            get { return Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "plugin.json"); }
+        }
+
+        // Something to edit. Without it the defaults count.
+        static void WriteFormat()
+        {
+            try
+            {
+                if (!File.Exists(FormatFile)) File.WriteAllText(FormatFile, Format.Defaults.Replace("\n", "\r\n"));
+            }
+            catch (Exception) { }
+        }
+
+        // Any text as the value of a header, which takes ASCII only.
+        internal static string Header(string value)
+        {
+            return "=?UTF-8?B?" + Convert.ToBase64String(Encoding.UTF8.GetBytes(value)) + "?=";
+        }
+
+        static bool Post(string server, string topic, Note note)
         {
             try
             {
@@ -599,7 +736,11 @@ namespace NotifierPlugin
                 request.ContentType = "text/plain; charset=utf-8";
                 request.Timeout = request.ReadWriteTimeout = 10000;
                 request.AllowAutoRedirect = false;      // a followed redirect would lose the message
-                byte[] body = Encoding.UTF8.GetBytes(text);
+                request.Headers["Title"] = Header(note.Title);
+                if (note.Emoji != "") request.Headers["Tags"] = note.Emoji;
+                request.Headers["Priority"] = note.Priority.ToString();
+                if (note.Markdown) request.Headers["Markdown"] = "yes";
+                byte[] body = Encoding.UTF8.GetBytes(note.Text);
                 request.ContentLength = body.Length;
                 using (Stream stream = request.GetRequestStream()) stream.Write(body, 0, body.Length);
                 using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
@@ -628,14 +769,16 @@ namespace NotifierPlugin
             ReadSettings(ref topic, ref server);
             if (topic == null) return 1;
 
+            WriteFormat();
             Stopwatch clock = Stopwatch.StartNew();
             // Read again at each post, so that a later register counts while we still run. If that
-            // fails, the values of before serve.
-            Relay relay = new Relay(text =>
+            // fails, the values of before serve. The same goes for a change in plugin.json.
+            Relay relay = new Relay(message =>
             {
                 try { ReadSettings(ref topic, ref server); }
                 catch (Exception) { }
-                return Post(server, topic, text);
+                Note note = Format.Read(FormatFile).Apply(message);
+                return note == null || Post(server, topic, note);       // turned off counts as done
             });
             Guid clsid = new Guid(Clsid);
             int cookie;

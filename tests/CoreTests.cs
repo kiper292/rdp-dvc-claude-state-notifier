@@ -329,7 +329,7 @@ static partial class Tests
         Said("error, only the code", "server_error", Prompt, "{'hook_event_name':'StopFailure','error':'server_error'}");
 
         string lines = "first\\r\\n\\tsecond\\n" + new string('x', 5000);
-        Said("one line of 200 characters", "first second " + new string('x', 187), Prompt, Reply("Stop", "'" + lines + "'"));
+        Said("line breaks kept, 200 characters", "first\u2028second\u2028" + new string('x', 187), Prompt, Reply("Stop", "'" + lines + "'"));
 
         foreach (string input in new[] { "{}", "{'questions':[]}", "{'questions':'why'}", "{'questions':[1]}", "{'questions':[{'question':5}]}", "'why'", "null" })
             Said("odd question input " + input, "", Prompt, Tool("PreToolUse", "AskUserQuestion", input));

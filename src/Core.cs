@@ -22,7 +22,7 @@ class Session
     public State Alert;        // the last event the user must hear about, and when it came
     public long AlertAt;
     public string Reason = "";   // of that event: finished, question, plan, permission, input or error
-    public string Text = "";     // what Claude said or asked, one short line
+    public string Text = "";     // the start of what Claude said or asked, see Names.LineBreak
     public string Request = "";  // the noted permission request, for the notification that follows it
     public long DoneAfter;     // only a shell command is running: finished at this time anyway, 0 = no limit
     public DateTime Started;
@@ -155,23 +155,23 @@ static class Rules
     // "Bash: Remove node_modules directory", "Edit: Core.cs" or the bare tool name.
     static string Describe(IDictionary<string, object> ev)
     {
-        string tool = Short(Text(ev, "tool_name"));
+        string tool = Line(Text(ev, "tool_name"));
         if (tool == "") return "";
         var input = Map(ev, "tool_input");
-        string what = Short(Text(input, "description"));
+        string what = Line(Text(input, "description"));
         if (what == "")
         {
             // Not Path.GetFileName, which throws on characters Windows does not allow.
             string path = Text(input, "file_path");
-            what = Short(path.Substring(path.LastIndexOfAny(new[] { '\\', '/' }) + 1));
+            what = Line(path.Substring(path.LastIndexOfAny(new[] { '\\', '/' }) + 1));
         }
-        return what == "" ? tool : Short(tool + ": " + what);
+        return what == "" ? tool : Line(tool + ": " + what);
     }
 
-    static string Short(string text)
-    {
-        return Names.Clean(text, TextLength);
-    }
+    // What Claude wrote, with its line breaks.
+    static string Short(string text) { return Names.CleanLines(text, TextLength); }
+
+    static string Line(string text) { return Names.Clean(text, TextLength); }
 
     // Never null: a missing or unexpected value reads as an object without fields.
     static IDictionary<string, object> Map(IDictionary<string, object> ev, string key)

@@ -16,6 +16,7 @@ static partial class Tests
     {
         public readonly List<string> Replies = new List<string>();
         public readonly List<string> Posted = new List<string>();   // accepted posts only
+        public Note Last;                                          // the last of them, in the default format
         public int Tries;
         public bool Accept = true;
         public Action During;                                      // runs while a post is under way
@@ -24,11 +25,12 @@ static partial class Tests
 
         public Rig()
         {
-            Relay = new Relay(text =>
+            Relay = new Relay(message =>
             {
                 Tries++;
                 if (During != null) During();
-                if (Accept) Posted.Add(text);
+                if (Accept) Posted.Add(Flat(message));
+                if (Accept) Last = new Format(null).Apply(message);
                 return Accept;
             });
             Link = new Link(Replies.Add);
@@ -43,6 +45,13 @@ static partial class Tests
 
     const string Alert = "alert\tA\tqt5\tpermission\t";
 
+    // A message as one string: "title: text", or the text on a line of its own if the title says what happened.
+    static string Flat(Message message)
+    {
+        Note n = new Format(null).Apply(message);
+        return n.Title + (n.Title.Contains(": ") ? "\n" : ": ") + n.Text;
+    }
+
     static void RelayTests()
     {
         AlertRelayTests();
@@ -50,6 +59,8 @@ static partial class Tests
         SignalRelayTests();
         ConnectionNameTests();
         TextRelayTests();
+        FormatTests();
+        ConfigTests();
         ReplyQueueTests();
         LimitTests();
         ServingTests();
@@ -239,6 +250,80 @@ static partial class Tests
         r.Send("alert\tA\tqt5\tpermission");
         r.Drain();
         Check("relay: four fields are ignored", r.Tries == 0 && r.Replies.Count == 0);
+    }
+
+    // The message made from one alert.
+    static Note Made(string reason, string text)
+    {
+        var r = new Rig();
+        r.Hello();
+        r.Send("alert\tA\tqt5\t" + reason + "\t" + text);
+        r.Drain();
+        return r.Last;
+    }
+
+    static void FormatTests()
+    {
+        Note m = Made("question", "Go on?");
+        Check("format: the title says who and what", m.Title == "server1 / qt5: has a question" && m.Text == "Go on?");
+        m = Made("question", "");
+        Check("format: without text the reason is the text", m.Title == "server1 / qt5" && m.Text == "has a question" && !m.Markdown);
+
+        string[] reasons = { "finished", "question", "plan", "permission", "input", "error", "test" };
+        string[] tags = { "white_check_mark", "question", "clipboard", "lock", "speech_balloon", "rotating_light", "bell" };
+        for (int i = 0; i < reasons.Length; i++)
+        {
+            m = Made(reasons[i], "text");
+            Check("format: emoji of " + reasons[i], m.Emoji == tags[i]);
+            Check("format: only what Claude writes is Markdown, " + reasons[i], m.Markdown == (i < 3));
+        }
+
+        Check("format: line breaks", Made("finished", "Done:\u2028- a\u2028- b").Text == "Done:\n- a\n- b");
+        Check("format: a picture becomes a link", Made("finished", "a ![x](http://h/p) b").Text == "a [x](http://h/p) b");
+        Check("format: a picture hidden behind more marks too", Made("finished", "!!![x](http://h/p)").Text == "[x](http://h/p)");
+        Check("format: plain text is left alone", Made("permission", "Bash: ![x] __init__").Text == "Bash: ![x] __init__");
+
+        var r = new Rig();
+        r.Hello();
+        r.Relay.Tick(60000);
+        r.Drain(60000);
+        Check("format: signal lost", r.Last.Title == "server1" && r.Last.Text == "signal lost" && r.Last.Emoji == "electric_plug");
+
+        Check("format: a header holds any title", Program.Header("\u0416 / a\r\nX: y") == "=?UTF-8?B?0JYgLyBhDQpYOiB5?=");
+    }
+
+    static Note With(string json, string reason = "finished", string text = "Done")
+    {
+        return new Format(json).Apply(new Message { From = "a / b", Reason = reason, Text = text });
+    }
+
+    static bool IsDefault(Note n, string problem)
+    {
+        return n.Title == "a / b: finished" && n.Text == "Done" + problem && n.Emoji == "white_check_mark" && n.Priority == 3 && n.Markdown;
+    }
+
+    static void ConfigTests()
+    {
+        Check("config: none", IsDefault(With(null), ""));
+        Check("config: the file that is written changes nothing", IsDefault(With(Format.Defaults), ""));
+        Check("config: an empty object changes nothing", IsDefault(With("{}"), ""));
+
+        Note n = With("{\"finished\":{\"words\":\"\u0433\u043e\u0442\u043e\u0432\",\"emoji\":\"tada\",\"priority\":5,\"markdown\":false}}");
+        Check("config: everything changed", n.Title == "a / b: \u0433\u043e\u0442\u043e\u0432" && n.Text == "Done" && n.Emoji == "tada" && n.Priority == 5 && !n.Markdown);
+        n = With("{\"finished\":{\"priority\":1}}");
+        Check("config: the rest stays", n.Title == "a / b: finished" && n.Emoji == "white_check_mark" && n.Priority == 1 && n.Markdown);
+        Check("config: other kinds stay", With("{\"lost\":{\"send\":false}}").Priority == 3);
+        Check("config: turned off", With("{\"lost\":{\"send\":false}}", "lost", "") == null);
+        Check("config: no emoji", With("{\"finished\":{\"emoji\":\"\"}}").Emoji == "");
+
+        foreach (string json in new[] { "", "null", "{", "[]", "{\"finished\":{},}x" })
+            Check("config: not JSON: " + json, IsDefault(With(json), "\n\n(plugin.json is not valid JSON)"));
+        string[] wrong = { "\"priority\":6", "\"priority\":0", "\"priority\":\"5\"", "\"words\":\"\"", "\"words\":\"a\\nb\"", "\"emoji\":\"a\\r\\nX: y\"", "\"send\":\"no\"", "\"markdown\":null", "\"colour\":1" };
+        foreach (string field in wrong)
+            Check("config: wrong value: " + field, IsDefault(With("{\"finished\":{" + field + "}}"),
+                "\n\n(plugin.json: check finished, " + field.Split('"')[1] + ")"));
+        Check("config: unknown kind", IsDefault(With("{\"finish\":{}}"), "\n\n(plugin.json: check finish)"));
+        Check("config: a kind that is no object", IsDefault(With("{\"finished\":5}"), "\n\n(plugin.json: check finished)"));
     }
 
     // What one line posts, from a sender of this name.

@@ -104,7 +104,9 @@ static class Live
     const string Text = "\u043f\u0440\u0438\u0432\u0435\u0442";
 
     static readonly string Exe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "plugin.exe");
-    static readonly BlockingCollection<string> posts = new BlockingCollection<string>();    // "path body"
+    static readonly BlockingCollection<string> posts = new BlockingCollection<string>();    // "path title: text"
+    static readonly string FormatFile = Path.Combine(Path.GetDirectoryName(Exe), "plugin.json");
+    static volatile string tags, markdown, priority;                    // headers of the last post
     static volatile int status = 200;
     static volatile int hold;                   // how long ntfy sits on a post before answering, in ms
     static int skipped;
@@ -122,6 +124,8 @@ static class Live
             Console.WriteLine("FAIL the plugin is already registered for this user; nothing was touched");
             return 1;
         }
+        string format = File.Exists(FormatFile) ? File.ReadAllText(FormatFile) : null;     // of the user
+        File.Delete(FormatFile);
         DateTime start = DateTime.Now.AddSeconds(-1);
         HttpListener http = new HttpListener();
         http.Prefixes.Add(Server + "/");
@@ -142,6 +146,8 @@ static class Live
         {
             Cleanup(start);
             http.Close();
+            File.Delete(FormatFile);
+            if (format != null) File.WriteAllText(FormatFile, format);
         }
     }
 
@@ -149,7 +155,9 @@ static class Live
     {
         int code = Run("register test " + Server);
         string post = NextPost(5);
-        Check("1 register posts the test message", code == 0 && post == "/test notifier installed", "exit " + code + ", " + post);
+        Check("1 register posts the test message", code == 0 && post == "/test Claude notifier: notifier installed", "exit " + code + ", " + post);
+
+        Check("1 register writes plugin.json", File.Exists(FormatFile), "no file");
 
         Guid clsid = new Guid("8B33E0A8-DA17-4AD2-A957-F709E39049F8");
         Guid iid = typeof(IWTSPlugin).GUID;
@@ -180,8 +188,28 @@ static class Live
         Send(channel, "alert\tfirst\t" + Project + "\tpermission\t" + Text);
         post = NextPost(5);
         Check("4 an alert is posted with the connection's name", post == "/test office / " + Project + ": needs permission\n" + Text, post);
+        Check("4 with an emoji, and not as Markdown", tags == "lock" && markdown == null, tags + ", " + markdown);
         written = NextWrite(mstsc, 5);
         Check("4 then it is acknowledged", written == "ack\tfirst", written);
+
+        Send(channel, "alert\tlines\tqt5\tfinished\tDone:\u2028- **a**");
+        post = NextPost(5);
+        written = NextWrite(mstsc, 5);
+        Check("4 a reply is posted as Markdown with its line breaks",
+            post == "/test office / qt5: finished\nDone:\n- **a**" && markdown == "yes" && written == "ack\tlines", post + ", " + markdown);
+
+        File.WriteAllText(FormatFile, "{\"finished\":{\"words\":\"is done\",\"priority\":5}}");
+        Send(channel, "alert\tformat\tqt5\tfinished\tDone");
+        post = NextPost(5);
+        written = NextWrite(mstsc, 5);
+        Check("4 a change in plugin.json is used from the next post",
+            post == "/test office / qt5: is done\nDone" && priority == "5" && written == "ack\tformat", post + ", " + priority);
+        File.WriteAllText(FormatFile, "{\"finished\":{\"send\":false}}");
+        Send(channel, "alert\toff\tqt5\tfinished\tDone");
+        written = NextWrite(mstsc, 5);
+        post = NextPost(1);
+        Check("4 a kind that is turned off is only acknowledged", post == null && written == "ack\toff", post + ", " + written);
+        File.Delete(FormatFile);
 
         SetTopic("other");                      // what register does while the plugin runs
         Send(channel, "alert\tmoved\tqt5\tfinished\t");
@@ -349,7 +377,13 @@ static class Live
                 MemoryStream body = new MemoryStream();
                 context.Request.InputStream.CopyTo(body);
                 int code = status;                      // before the test hears of the post
-                posts.Add(context.Request.Url.AbsolutePath + " " + Encoding.UTF8.GetString(body.ToArray()));
+                tags = context.Request.Headers["Tags"];
+                markdown = context.Request.Headers["Markdown"];
+                priority = context.Request.Headers["Priority"];
+                // "=?UTF-8?B?...?="
+                string title = Encoding.UTF8.GetString(Convert.FromBase64String(context.Request.Headers["Title"].Split('?')[3]));
+                posts.Add(context.Request.Url.AbsolutePath + " " + title + (title.Contains(": ") ? "\n" : ": ") +
+                    Encoding.UTF8.GetString(body.ToArray()));
                 Thread.Sleep(hold);
                 context.Response.StatusCode = code;
                 context.Response.Close();

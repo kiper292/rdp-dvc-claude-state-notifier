@@ -26,6 +26,12 @@ static partial class Tests
         Check("names: a surrogate pair is not split", Names.Clean("ab\ud83d\ude00", 3) == "ab");
         Check("names: no space left at the cut", Names.Clean("ab cd", 3) == "ab");
         Check("names: null is empty", Names.Clean(null, 3) == "");
+        Check("lines: every kind of line break", Names.CleanLines("a\r\nb\nc\rd\u2028e", 40) == "a\u2028b\u2028c\u2028d\u2028e");
+        Check("lines: each line is cleaned", Names.CleanLines("  a \t b  \n\u0001 c", 40) == "a b\u2028c");
+        Check("lines: at most one empty line, none at the ends", Names.CleanLines("\n\na\n\n \n\nb\n\n", 40) == "a\u2028\u2028b");
+        Check("lines: the cut", Names.CleanLines("abc\ndef", 5) == "abc\u2028d" && Names.CleanLines("abc\ndef", 4) == "abc");
+        Check("lines: a surrogate pair is not split", Names.CleanLines("a\nb\ud83d\ude00", 4) == "a\u2028b");
+        Check("lines: null is empty", Names.CleanLines(null, 3) == "");
     }
 
     static void IdentityTests()

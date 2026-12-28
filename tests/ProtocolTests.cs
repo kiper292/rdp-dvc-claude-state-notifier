@@ -127,7 +127,7 @@ static partial class Tests
         foreach (bool loseAck in new[] { false, true })
         {
             var posted = new List<string>();
-            var relay = new Relay(text => { posted.Add(text); return true; });
+            var relay = new Relay(message => { posted.Add(Flat(message)); return true; });
             var outbox = new Outbox();
             var protocol = new Protocol("S", "server1", outbox);
             long now = 0;

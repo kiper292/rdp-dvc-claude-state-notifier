@@ -7,10 +7,8 @@ The remote PC passes short messages through the RDP connection you already have,
 channel (DVC). A small plugin on your own PC hands them to [ntfy](https://ntfy.sh), which shows them on
 your phone.
 
-```
-server1 / myproject: has a question
-Should I also update the installer?
-```
+> ❓ **server1 / myproject: has a question**<br>
+> Should I also update the installer?
 
 ## How it works
 
@@ -34,16 +32,18 @@ Nothing has to be installed on either PC, and no admin rights are needed.
 
 Click the icon to see every Claude Code session and its state, to send a test message, or to exit.
 
-| Message | Second line |
+| Title | Text |
 |---|---|
-| `finished` | the start of Claude's last reply |
-| `has a question` | the question |
-| `has a plan to approve` | the start of the plan |
-| `needs permission` | what for, such as `Bash: Remove node_modules directory` |
-| `needs your input` | the request |
-| `stopped by an API error` | the error |
+| ✅ `finished` | the start of Claude's last reply |
+| ❓ `has a question` | the question |
+| 📋 `has a plan to approve` | the start of the plan |
+| 🔒 `needs permission` | what for, such as `Bash: Remove node_modules directory` |
+| 💬 `needs your input` | the request |
+| 🚨 `stopped by an API error` | the error |
 
-Messages start with the name of the mstsc connection and the folder where the Claude session was started.
+Titles start with the name of the mstsc connection and the folder where the Claude session was started.
+Replies, questions and plans keep their line breaks and are shown as Markdown where ntfy supports it: in the
+Android app and the web app. The iPhone app shows the plain text.
 
 ## Install
 
@@ -66,7 +66,7 @@ The compiler is part of Windows. The result is `bin\claude-notifier.exe` for the
 
 ### 3. Main PC
 
-1. Copy `bin\plugin.exe` to a permanent folder. It needs no other file.
+1. Copy `bin\plugin.exe` to a permanent folder that you can write to. It needs no other file.
 2. In that folder, run `.\plugin.exe register <topic>`. Your phone should show `notifier installed`.
    To use your own ntfy server, add its address: `.\plugin.exe register <topic> https://ntfy.example.com`
 3. Close all mstsc windows and connect again. Do not start mstsc as administrator: it would not find the
@@ -108,10 +108,32 @@ Messages start with the name of the connection in the mstsc window title: the na
 the address you typed. If it cannot be read, they start with `remote`. To use another name, write it into the first line of `%LOCALAPPDATA%\claude-notifier\name.txt`
 on the remote PC and restart the tray program.
 
+### Change the messages
+
+The plugin creates `plugin.json` next to `plugin.exe` on the main PC, with a line for each kind of message:
+
+```json
+"finished": { "send": true, "words": "finished", "emoji": "white_check_mark", "priority": 3, "markdown": true },
+```
+
+| Setting | Meaning |
+|---|---|
+| `send` | `false` turns this kind of message off |
+| `words` | what the title says after the connection and the folder |
+| `emoji` | an [emoji short code](https://docs.ntfy.sh/emojis/), or empty for none |
+| `priority` | 1 to 5: how urgently the phone tells you. 3 is normal, 1 and 2 are silent, 5 is urgent |
+| `markdown` | whether the text is shown as Markdown |
+
+`lost` and `back` are the lines for `signal lost` and `signal back`. A change counts from the next message;
+nothing has to be restarted. If something in the file is wrong, the default is used for it, and the messages
+say what to check. To get the defaults back, delete the file: the plugin creates it again the next time mstsc
+starts it.
+
 ### Update or move
 
 - **Main PC:** close all mstsc windows and wait until `plugin.exe` is gone from Task Manager, a little over a
-  minute. Until then Windows locks the file. Then replace it. If you move it, register it again.
+  minute. Until then Windows locks the file. Then replace it; `plugin.json` can stay. If you move it, take `plugin.json` along and
+  register it again.
 - **Remote PC:** choose `Exit` in the tray menu before you build, because Windows locks a running program.
   If you move the folder, update the path in the hooks and in the shortcut.
 
@@ -128,7 +150,7 @@ on the remote PC and restart the tray program.
 
 1. Close all mstsc windows and wait until `plugin.exe` is gone from Task Manager, a little over a minute.
 2. Run `.\plugin.exe unregister`. This removes everything it wrote to the registry.
-3. Delete `plugin.exe`.
+3. Delete `plugin.exe` and `plugin.json`.
 
 ## Good to know
 
@@ -146,6 +168,7 @@ on the remote PC and restart the tray program.
 - Each message holds the connection's name, a folder name and up to 200 characters of Claude's own text,
   which can include code or file names. Untick `Send Claude's text` in the tray menu to leave the text out,
   and use `name.txt` to hide a real server name.
+- Pictures in Claude's text become links, so that the phone does not load anything by itself.
 - The channel is a way out of the remote PC. If that PC is isolated on purpose, ask whoever is
   responsible for it first.
 - The plugin accepts only known kinds of messages, and cuts names to 40 characters and texts to 200. Any
@@ -162,6 +185,8 @@ The channel is called `claude-notifier`. Each write is one message in UTF-8, wit
 | to main PC | `alert`, id, project, reason, text | something for the phone; the text may be empty |
 | both | `beat` | sent by the remote PC every 10 seconds, and answered |
 | to remote PC | `ack`, id | ntfy has accepted this message |
+
+In the text, U+2028 stands for a line break.
 
 Reasons: `finished`, `question`, `plan`, `permission`, `input`, `error`, `test`.
 

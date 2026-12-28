@@ -28,6 +28,33 @@ static class Names
         return s.ToString().TrimEnd(' ');
     }
 
+    // Marks a line break inside a text. A real one would end a line of the state file, and the plugin
+    // takes control characters out.
+    public const char LineBreak = '\u2028';
+
+    // Like Clean, but keeps the line breaks, and at most one empty line in a row: Markdown needs both.
+    public static string CleanLines(string text, int max)
+    {
+        var s = new StringBuilder();
+        bool empty = false;
+        foreach (string line in (text ?? "").Replace("\r\n", "\n").Split('\n', '\r', LineBreak, '\u2029'))
+        {
+            string clean = Clean(line, max);
+            if (clean == "")
+            {
+                empty = s.Length > 0;
+                continue;
+            }
+            if (s.Length > 0) s.Append(LineBreak);
+            if (empty) s.Append(LineBreak);
+            empty = false;
+            s.Append(clean);
+            if (s.Length > max) break;
+        }
+        if (s.Length > max) s.Length = max > 0 && char.IsHighSurrogate(s[max - 1]) ? max - 1 : max;
+        return s.ToString().TrimEnd(' ', LineBreak);
+    }
+
     public const int ProjectLength = 40;
 
     // The last part of the folder's path.
