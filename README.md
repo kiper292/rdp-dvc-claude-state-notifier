@@ -127,9 +127,10 @@ The plugin creates `plugin.json` next to `plugin.exe` on the main PC, with a lin
 
 `lost` and `back` are the lines for `signal lost` and `signal back`. A change counts from the next message;
 nothing has to be restarted. If something in the file is wrong, the default is used for it, and the messages
-say what to check. A setting that is missing has its default, so a file from
-an older version keeps working. To get the defaults back, delete the file: the plugin creates it again the next time mstsc
-starts it.
+say what to check. To get the defaults back, delete the file.
+
+Whenever mstsc starts the plugin, it creates the file if it is missing, and adds settings that a newer version
+brings. Your own values stay. A file with a mistake is left as it is.
 
 ### Update or move
 

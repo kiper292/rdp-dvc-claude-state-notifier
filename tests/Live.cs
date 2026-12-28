@@ -158,6 +158,9 @@ static class Live
         Check("1 register posts the test message", code == 0 && post == "/test Claude notifier: notifier installed", "exit " + code + ", " + post);
 
         Check("1 register writes plugin.json", File.Exists(FormatFile), "no file");
+        // From an older version, with a change of the user; COM starts the plugin below.
+        string written, format = File.ReadAllText(FormatFile);
+        File.WriteAllText(FormatFile, format.Replace("\"length\": 1000, ", "").Replace("needs permission", "asks"));
 
         Guid clsid = new Guid("8B33E0A8-DA17-4AD2-A957-F709E39049F8");
         Guid iid = typeof(IWTSPlugin).GUID;
@@ -167,6 +170,10 @@ static class Live
         IWTSPlugin plugin = (IWTSPlugin)instance;
         List<Process> servers = Started(start);
         Check("2 it runs in its own process", servers.Count == 1, servers.Count + " processes");
+
+        written = File.ReadAllText(FormatFile);
+        Check("2 it adds missing settings to plugin.json", written == format.Replace("needs permission", "asks"), written);
+        File.WriteAllText(FormatFile, format);
 
         FakeMstsc mstsc = new FakeMstsc();
         hr = Within(10, () => plugin.Initialize(mstsc));
@@ -181,7 +188,7 @@ static class Live
         window = TitleWindow.Open("Remote Desktop Connection");
         Send(channel, "hello\t1\tsender\t");
         Send(channel, "beat");
-        string written = NextWrite(mstsc, 5);
+        written = NextWrite(mstsc, 5);
         Check("3 it answers a beat", written == "beat", written);
         window.Retitle("office - 10.0.0.1:3389 - Remote Desktop Connection");
 

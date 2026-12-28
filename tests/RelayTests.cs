@@ -61,6 +61,7 @@ static partial class Tests
         TextRelayTests();
         FormatTests();
         ConfigTests();
+        CompletedConfigTests();
         ReplyQueueTests();
         LimitTests();
         ServingTests();
@@ -328,6 +329,26 @@ static partial class Tests
                 "\n\n(plugin.json: check finished, " + field.Split('"')[1] + ")"));
         Check("config: unknown kind", IsDefault(With("{\"finish\":{}}"), "\n\n(plugin.json: check finish)"));
         Check("config: a kind that is no object", IsDefault(With("{\"finished\":5}"), "\n\n(plugin.json: check finished)"));
+    }
+
+    // plugin.json from an older version gets the settings it lacks; null: it is left alone.
+    static void CompletedConfigTests()
+    {
+        Check("complete: nothing is missing", Format.Completed(Format.Defaults) == null);
+        string old = Format.Defaults.Replace("\"length\": 1000, ", "");
+        Check("complete: a missing setting is added everywhere", old != Format.Defaults && Format.Completed(old) == Format.Defaults);
+        Check("complete: an empty object gets everything", Format.Completed("{}") == Format.Defaults);
+
+        string mine = "{\"finished\":{\"words\":\"\u0433\u043e\u0442\u043e\u0432 \\\"<b>\\\"\",\"priority\":5,\"send\":false},\"lost\":{\"emoji\":\"\"}}";
+        string done = Format.Completed(mine);
+        Check("complete: own values stay", done.Contains("\"finished\":   { \"send\": false, \"words\": \"\u0433\u043e\u0442\u043e\u0432 ") &&
+            done.Contains("\"priority\": 5, \"length\": 1000") && With(done, "lost", "").Emoji == "");
+        string on = done.Replace("\"send\": false", "\"send\": true");
+        Check("complete: and still read the same", With(on).Title == "a / b: \u0433\u043e\u0442\u043e\u0432 \"<b>\"" && With(on).Priority == 5);
+        Check("complete: only once", Format.Completed(done) == null);
+
+        foreach (string json in new[] { "", "{", "{\"finish\":{}}", "{\"finished\":{\"priority\":9}}", "{\"finished\":{\"colour\":1}}" })
+            Check("complete: a file with a mistake is left alone: " + json, Format.Completed(json) == null);
     }
 
     // What one line posts, from a sender of this name.

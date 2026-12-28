@@ -288,6 +288,27 @@ namespace NotifierPlugin
             }
         }
 
+        // The text of a plugin.json with the settings it lacks, such as those of a newer version. Null if
+        // it lacks none, or has a mistake: the user is to correct that, not to lose it.
+        public static string Completed(string json)
+        {
+            var format = new Format(json);
+            if (format.problem != null) return null;
+            Dictionary<string, object> has = Parse(json), all = Parse(Defaults);
+            if (all.All(k => has.ContainsKey(k.Key) &&
+                ((Dictionary<string, object>)has[k.Key]).Count == ((Dictionary<string, object>)k.Value).Count)) return null;
+
+            var quote = new JavaScriptSerializer();
+            Func<bool, string> flag = b => b ? "true" : "false";
+            return "{\n" + string.Join(",\n", all.Keys.Select(name =>
+            {
+                Kind k = format.kinds[name];
+                return "  " + ("\"" + name + "\":").PadRight(14) + "{ \"send\": " + flag(k.Send) +
+                    ", \"words\": " + quote.Serialize(k.Words) + ", \"emoji\": " + quote.Serialize(k.Emoji) +
+                    ", \"priority\": " + k.Priority + ", \"length\": " + k.Length + ", \"markdown\": " + flag(k.Markdown) + " }";
+            })) + "\n}\n";
+        }
+
         void Wrong(string where)
         {
             if (problem == null) problem = "plugin.json: check " + where;
@@ -736,12 +757,13 @@ namespace NotifierPlugin
             get { return Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "plugin.json"); }
         }
 
-        // Something to edit. Without it the defaults count.
+        // Something to edit, with every setting there is. Without it the defaults count.
         static void WriteFormat()
         {
             try
             {
-                if (!File.Exists(FormatFile)) File.WriteAllText(FormatFile, Format.Defaults.Replace("\n", "\r\n"));
+                string json = File.Exists(FormatFile) ? Format.Completed(File.ReadAllText(FormatFile)) : Format.Defaults;
+                if (json != null) File.WriteAllText(FormatFile, json.Replace("\n", "\r\n"));
             }
             catch (Exception) { }
         }
