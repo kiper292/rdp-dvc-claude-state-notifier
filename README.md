@@ -13,20 +13,20 @@ your phone.
 ## How it works
 
 ```
-claude-notifier.exe  ->  RDP channel  ->  plugin.exe  ->  ntfy  ->  phone
-|---- remote PC ---|                      |------- main PC ------|
+claude-notifier.exe  ->  RDP channel  ->  claude-notifier-plugin.exe  ->  ntfy  ->  phone
+|---- remote PC ---|                      |---------------- main PC -------------|
 ```
 
 - **Remote PC:** `claude-notifier.exe` is a tray icon without a window. It keeps the channel open and
   sends a message again until it is confirmed.
-- **Main PC:** mstsc starts `plugin.exe` when you connect. It confirms a message only once ntfy has
-  accepted it, and ends by itself about a minute after the last connection.
+- **Main PC:** mstsc starts `claude-notifier-plugin.exe` when you connect. It confirms a message only
+  once ntfy has accepted it, and ends by itself about a minute after the last connection.
 
 Nothing has to be installed on either PC, and no admin rights are needed.
 
 | Tray icon | Meaning |
 |---|---|
-| grey | messages are not getting through: no channel, one has waited over 30 seconds, or one was lost. After a lost one, the next message that gets through turns it blue again. Also if the sessions cannot be read: the menu then says so |
+| grey | messages are not getting through: no channel, one has waited over 30 seconds, or one was lost. After a lost one, the next message that gets through turns it blue again. Also if the sessions cannot be read, or if you have disabled the notifications: the menu then says so |
 | blue | connected |
 | yellow | connected, and a session is waiting for you |
 
@@ -62,14 +62,14 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
 The compiler is part of Windows. The result is `bin\claude-notifier.exe` for the remote PC and
-`bin\plugin.exe` for the main PC.
+`bin\claude-notifier-plugin.exe` for the main PC.
 
 ### 3. Main PC
 
-1. Copy `bin\plugin.exe` to a permanent folder that you can write to. It needs no other file.
-2. In that folder, run `.\plugin.exe register <topic>`. Your phone should show `notifier installed`.
-   To use your own ntfy server, add its address: `.\plugin.exe register <topic> https://ntfy.example.com`
-   Both are written into `plugin.json`, next to `plugin.exe`.
+1. Copy `bin\claude-notifier-plugin.exe` to a permanent folder that you can write to. It needs no other file.
+2. In that folder, run `.\claude-notifier-plugin.exe register <topic>`. Your phone should show `notifier installed`.
+   To use your own ntfy server, add its address: `.\claude-notifier-plugin.exe register <topic> https://ntfy.example.com`
+   Both are written into `plugin.json`, next to `claude-notifier-plugin.exe`.
 3. Close all mstsc windows and connect again. Do not start mstsc as administrator: it would not find the
    plugin.
 
@@ -103,6 +103,13 @@ The compiler is part of Windows. The result is `bin\claude-notifier.exe` for the
 
 5. Restart the Claude Code sessions that are already open.
 
+### Pause
+
+To get nothing on the phone for a while, tick `Disable notifications` in the tray menu. The icon turns grey, and
+it stays so after a restart until you untick it. What Claude reports meanwhile is not sent later.
+`Send test message` still works. The connection stays open, and `signal lost` and `signal back` still arrive,
+because they come from the main PC: turn them off with `lost` and `back` in `plugin.json`.
+
 ### Name
 
 Messages start with the name of the connection in the mstsc window title: the name of the `.rdp` file, or
@@ -111,8 +118,8 @@ on the remote PC and restart the tray program.
 
 ### Settings
 
-They are in `plugin.json`, next to `plugin.exe` on the main PC: where the messages go, and a line for each
-kind of message:
+They are in `plugin.json`, next to `claude-notifier-plugin.exe` on the main PC: where the messages go, and a
+line for each kind of message:
 
 ```json
 "server":     "https://ntfy.sh",
@@ -139,19 +146,21 @@ If something in the file is wrong, the default is used for it, and the messages 
 and the server have no such default: a running plugin goes on with the last valid ones, but one that starts
 without valid ones sends nothing until you correct the file, and the tray icon turns grey.
 
-To get the defaults back, delete the file. The topic is lost with it, so run `.\plugin.exe register <topic>`
-again, with the address if you use your own server.
+To get the defaults back, delete the file. The topic is lost with it, so run
+`.\claude-notifier-plugin.exe register <topic>` again, with the address if you use your own server.
 
 Whenever mstsc starts the plugin, it creates the file if it is missing, and adds settings that a newer version
 brings. Your own values stay. A file with a mistake is left as it is.
 
 ### Update or move
 
-- **Main PC:** close all mstsc windows and wait until `plugin.exe` is gone from Task Manager, a little over a
-  minute. Until then Windows locks the file. Then replace it; `plugin.json` can stay. If you move it, take
-  `plugin.json` along and run `.\plugin.exe register` in the new folder.
-- **From 1.1.0 or older:** the topic was not in `plugin.json` then. After replacing `plugin.exe`, run
-  `.\plugin.exe register <topic>` once, with the address if you use your own server.
+- **Main PC:** close all mstsc windows and wait until `claude-notifier-plugin.exe` is gone from Task Manager, a
+  little over a minute. Until then Windows locks the file. Then replace it; `plugin.json` can stay. If you move it, take
+  `plugin.json` along and run `.\claude-notifier-plugin.exe register` in the new folder.
+- **From 1.2.0 or older:** the program was called `plugin.exe` then. Put `claude-notifier-plugin.exe` next to
+  `plugin.json`, run `.\claude-notifier-plugin.exe register` once, and delete `plugin.exe`.
+- **From 1.1.0 or older:** the topic was not in `plugin.json` then. Add it to the command above:
+  `.\claude-notifier-plugin.exe register <topic>`, with the address if you use your own server.
 - **Remote PC:** choose `Exit` in the tray menu before you build, because Windows locks a running program.
   If you move the folder, update the path in the hooks and in the shortcut.
 
@@ -166,9 +175,10 @@ brings. Your own values stay. A file with a mistake is left as it is.
 
 **Main PC**
 
-1. Close all mstsc windows and wait until `plugin.exe` is gone from Task Manager, a little over a minute.
-2. Run `.\plugin.exe unregister`. This removes everything it wrote to the registry.
-3. Delete `plugin.exe` and `plugin.json`, which holds your topic.
+1. Close all mstsc windows and wait until `claude-notifier-plugin.exe` is gone from Task Manager, a little over
+   a minute.
+2. Run `.\claude-notifier-plugin.exe unregister`. This removes everything it wrote to the registry.
+3. Delete `claude-notifier-plugin.exe` and `plugin.json`, which holds your topic.
 
 ## Good to know
 
@@ -222,8 +232,8 @@ bin\tests.exe
 bin\live.exe
 ```
 
-`live.exe` plays mstsc and ntfy against the real `plugin.exe` and takes about a minute and a half. It
-registers the plugin for your user and removes it again. It refuses to run where the plugin is already
+`live.exe` plays mstsc and ntfy against the real `claude-notifier-plugin.exe` and takes about a minute and a half.
+It registers the plugin for your user and removes it again. It refuses to run where the plugin is already
 registered.
 
 ## License

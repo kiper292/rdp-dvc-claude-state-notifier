@@ -550,7 +550,7 @@ static partial class Tests
         return replies.Count > 0;
     }
 
-    // What plugin.exe does when mstsc started it and something goes wrong.
+    // What claude-notifier-plugin.exe does when mstsc started it and something goes wrong.
     static void ServingTests()
     {
         string log = Path.Combine(Path.GetTempPath(), "claude-notifier-test-" + Guid.NewGuid().ToString("N") + ".log");

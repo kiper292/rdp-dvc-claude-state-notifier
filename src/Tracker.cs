@@ -173,6 +173,7 @@ class Tracker
     readonly Dictionary<string, long> alerted = new Dictionary<string, long>();
     Dictionary<string, string> names = new Dictionary<string, string>();     // of the live sessions
     bool started;       // what is there at the first update is old news
+    bool enabled = true;
 
     public Tracker(Outbox outbox)
     {
@@ -182,6 +183,17 @@ class Tracker
 
     // Whether alerts carry what Claude said.
     public bool SendText { get; set; }
+
+    // While false, alerts are dropped, also those that still wait to be sent. None is sent later.
+    public bool Enabled
+    {
+        get { return enabled; }
+        set
+        {
+            enabled = value;
+            if (!enabled) outbox.Clear();
+        }
+    }
 
     public IList<Row> Update(IList<Session> live, long now)
     {
@@ -208,7 +220,7 @@ class Tracker
             alerted.TryGetValue(s.Id, out last);
             if (s.AlertAt <= last) continue;
             alerted[s.Id] = s.AlertAt;
-            if (started) outbox.Add(name, s.Reason, SendText ? s.Text : "", now);
+            if (started && enabled) outbox.Add(name, s.Reason, SendText ? s.Text : "", now);
         }
         started = true;
         return rows;

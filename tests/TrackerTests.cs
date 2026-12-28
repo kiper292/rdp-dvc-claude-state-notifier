@@ -13,6 +13,7 @@ static partial class Tests
         StatusTests();
         ProjectNameTests();
         TrackerAlertTests();
+        DisabledTests();
         RowTests();
         ColourTests();
         ReadingTests();
@@ -141,6 +142,31 @@ static partial class Tests
         // A time limit is applied on reading only, so the next event brings the older time back.
         t.Update(Live("a", Qt, State.Working, 3, "finished"));
         Check("tracker: an older time does not make it new again", t.Update(Live("a", Qt, State.Done, 8, "finished")) == "");
+    }
+
+    static void DisabledTests()
+    {
+        const string Qt = @"C:\trunk\qt5";
+        var t = new TrackerRig();
+        t.Update();
+        t.Tracker.Enabled = false;
+        Check("disabled: a new alert is not queued", t.Update(Live("a", Qt, State.Waiting, 1, "question", "Which one?")) == "");
+        Check("disabled: the rows go on", t.Rows.Single().Waiting && t.Rows[0].Text == "has a question");
+        t.Tracker.Enabled = true;
+        Check("disabled: what came meanwhile is not sent later", t.Update(Live("a", Qt, State.Waiting, 1, "question", "Which one?")) == "");
+        Check("disabled: enabled again, a new alert is queued", t.Update(Live("a", Qt, State.Done, 2, "finished")) == "qt5|finished|");
+
+        t.Outbox.Add("qt5", "question", "", 0);
+        t.Tracker.Enabled = false;
+        Check("disabled: a message that still waits is not sent", t.Outbox.Due(0, true).Count == 0);
+        t.Outbox.Add("", "test", "", 0);
+        Check("disabled: a test message is sent", t.Outbox.Due(0, true).Count == 1);
+
+        const string Off = "server1: notifications disabled";
+        Check("status: disabled wins over the connection", Status.Text("server1", true, false, false, true) == Off
+            && Status.Text("server1", false, true, false, true) == Off);
+        Check("status: an error wins over disabled", Status.Text("server1", true, false, true, true) == "server1: error, see error.log");
+        Check("status: grey while disabled", Status.Colour(true, false, true, false, true) == Colour.Grey);
     }
 
     static void RowTests()

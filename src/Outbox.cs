@@ -29,6 +29,8 @@ class Outbox
         lock (gate) items.Add(item);
     }
 
+    public void Clear() { lock (gate) items.Clear(); }
+
     // The lines to send now; they count as sent.
     public IList<string> Due(long now, bool newChannel)
     {

@@ -1,8 +1,8 @@
 // The main PC side of the Claude notifier: turns lines from the RDP channel into phone messages.
-// mstsc starts plugin.exe through COM when it connects. By hand:
-//   plugin.exe register [<topic> [server]]
-//   plugin.exe unregister
-// The topic, the server and how the messages look are in plugin.json, next to plugin.exe.
+// mstsc starts claude-notifier-plugin.exe through COM when it connects. By hand:
+//   claude-notifier-plugin.exe register [<topic> [server]]
+//   claude-notifier-plugin.exe unregister
+// The topic, the server and how the messages look are in plugin.json, next to claude-notifier-plugin.exe.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -764,7 +764,7 @@ namespace NotifierPlugin
                 if (command == "register" && args.Length <= 3)
                     return Register(args.Length > 1 ? args[1] : null, args.Length > 2 ? args[2] : null);
                 if (command == "unregister" && args.Length == 1) return Unregister();
-                Show("Usage:\n  plugin.exe register [<topic> [server]]\n  plugin.exe unregister\n\n" +
+                Show("Usage:\n  claude-notifier-plugin.exe register [<topic> [server]]\n  claude-notifier-plugin.exe unregister\n\n" +
                     "Once registered, mstsc starts the program by itself.");
             }
             catch (Exception e) { Show(e.Message); }
@@ -808,7 +808,7 @@ namespace NotifierPlugin
             Target target = new Format(json).Target;
             if (target == null)
             {
-                Show("There is no topic in plugin.json. Use: plugin.exe register <topic>");
+                Show("There is no topic in plugin.json. Use: claude-notifier-plugin.exe register <topic>");
                 return 1;
             }
             File.WriteAllText(FormatFile, json.Replace("\n", "\r\n"));
@@ -831,7 +831,7 @@ namespace NotifierPlugin
             return 0;
         }
 
-        // Next to plugin.exe, so that it can be found.
+        // Next to claude-notifier-plugin.exe, so that it can be found.
         static string FormatFile
         {
             get { return Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "plugin.json"); }

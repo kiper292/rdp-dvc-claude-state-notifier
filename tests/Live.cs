@@ -1,4 +1,4 @@
-// Plays both mstsc and ntfy on this PC against the real plugin.exe. Run bin\live.exe after build.ps1;
+// Plays both mstsc and ntfy on this PC against the real claude-notifier-plugin.exe. Run bin\live.exe after build.ps1;
 // it takes about a minute and a half and leaves nothing in the registry.
 using System;
 using System.Collections.Concurrent;
@@ -103,7 +103,7 @@ static class Live
     const string Project = "\u043f\u0440\u043e\u0435\u043a\u0442";
     const string Text = "\u043f\u0440\u0438\u0432\u0435\u0442";
 
-    static readonly string Exe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "plugin.exe");
+    static readonly string Exe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "claude-notifier-plugin.exe");
     static readonly BlockingCollection<string> posts = new BlockingCollection<string>();    // "path title: text"
     static readonly string FormatFile = Path.Combine(Path.GetDirectoryName(Exe), "plugin.json");
     static volatile string tags, markdown, priority;                    // headers of the last post
@@ -350,7 +350,7 @@ static class Live
         }
         foreach (Process p in Started(start))
         {
-            Console.WriteLine("cleanup: ending plugin.exe " + p.Id);
+            Console.WriteLine("cleanup: ending claude-notifier-plugin.exe " + p.Id);
             try { p.Kill(); p.WaitForExit(5000); }
             catch (Exception e) { Console.WriteLine("cleanup: " + e.Message); }
         }
@@ -367,7 +367,7 @@ static class Live
         using (RegistryKey key = Registry.CurrentUser.OpenSubKey(path)) return key != null;
     }
 
-    // The exit code of plugin.exe, or -1 if it has to be ended because a message box keeps it open.
+    // The exit code of claude-notifier-plugin.exe, or -1 if it has to be ended because a message box keeps it open.
     static int Run(string arguments, int seconds = 30)
     {
         using (Process p = Process.Start(new ProcessStartInfo(Exe, arguments) { UseShellExecute = false }))
@@ -379,11 +379,11 @@ static class Live
         }
     }
 
-    // The processes of our plugin.exe that began during this run.
+    // The processes of our claude-notifier-plugin.exe that began during this run.
     static List<Process> Started(DateTime start)
     {
         List<Process> found = new List<Process>();
-        foreach (Process p in Process.GetProcessesByName("plugin"))
+        foreach (Process p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Exe)))
         {
             try
             {

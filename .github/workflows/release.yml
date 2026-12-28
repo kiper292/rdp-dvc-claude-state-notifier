@@ -27,7 +27,7 @@ jobs:
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
           $staging = "dist/claude-notifier-$version"
           New-Item -ItemType Directory -Force $staging | Out-Null
-          Copy-Item bin/claude-notifier.exe, bin/plugin.exe, README.md, LICENSE, THIRD-PARTY-NOTICES.txt $staging
+          Copy-Item bin/claude-notifier.exe, bin/claude-notifier-plugin.exe, README.md, LICENSE, THIRD-PARTY-NOTICES.txt $staging
           Compress-Archive -Path "$staging/*" -DestinationPath "dist/claude-notifier-$version.zip"
 
       - name: Create GitHub release

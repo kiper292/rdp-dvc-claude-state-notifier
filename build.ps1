@@ -14,7 +14,7 @@ if (Test-Path "$root\src\Program.cs") {
 }
 # x64, not the default AnyCPU: its header says 32-bit, so COM waits for a 32-bit server and never
 # sees the 64-bit process that runs.
-& $csc /nologo /warn:4 /target:winexe /platform:x64 "/out:$root\bin\plugin.exe" $refs "$root\plugin\plugin.cs"
+& $csc /nologo /warn:4 /target:winexe /platform:x64 "/out:$root\bin\claude-notifier-plugin.exe" $refs "$root\plugin\plugin.cs"
 if ($LASTEXITCODE) { $failed = $true }
 & $csc /nologo /warn:4 /target:exe /main:Live "/out:$root\bin\live.exe" $refs "$root\tests\Live.cs" "$root\plugin\plugin.cs"
 if ($LASTEXITCODE) { $failed = $true }

@@ -17,18 +17,19 @@ static class Status
     const int TooltipLength = 63;       // the most a tray icon takes
 
     // error: the sessions cannot be read, so nothing else that could be said counts.
-    public static string Text(string name, bool connected, bool stuck, bool error = false)
+    // disabled: by the user, in the menu.
+    public static string Text(string name, bool connected, bool stuck, bool error = false, bool disabled = false)
     {
         return (name == "" ? "Claude notifier" : name) + ": " +
-            (error ? "error, see error.log" : !connected ? "not connected" : stuck ? "phone service not reachable" : "connected");
+            (error ? "error, see error.log" : disabled ? "notifications disabled" : !connected ? "not connected" : stuck ? "phone service not reachable" : "connected");
     }
 
     public static string Tooltip(string text) { return Names.Clean(text, TooltipLength); }
 
     // Grey: messages do not get through, which matters more than a session that waits.
-    public static Colour Colour(bool connected, bool stuck, bool waiting, bool error = false)
+    public static Colour Colour(bool connected, bool stuck, bool waiting, bool error = false, bool disabled = false)
     {
-        return error || !connected || stuck ? global::Colour.Grey : waiting ? global::Colour.Yellow : global::Colour.Blue;
+        return error || disabled || !connected || stuck ? global::Colour.Grey : waiting ? global::Colour.Yellow : global::Colour.Blue;
     }
 }
 
@@ -83,6 +84,7 @@ class Tray : ApplicationContext
     readonly Func<long> clock;
     readonly Tracker tracker;
     readonly string textOff;            // this file is there while the text is not to be sent
+    readonly string disabledFile;       // and this one while nothing is to be sent
     IList<Row> rows = new Row[0];
     bool failed;                        // an unexpected error has been written down
     readonly Reading reading;
@@ -94,6 +96,7 @@ class Tray : ApplicationContext
     readonly ContextMenuStrip menu = new ContextMenuStrip();
     readonly ToolStripMenuItem status = new ToolStripMenuItem { Enabled = false };
     readonly ToolStripSeparator rowsEnd = new ToolStripSeparator();     // the rows of the sessions are above it
+    readonly ToolStripMenuItem disable = new ToolStripMenuItem("Disable notifications") { CheckOnClick = true };
     readonly ToolStripMenuItem sendText = new ToolStripMenuItem("Send Claude's text") { CheckOnClick = true };
     readonly NotifyIcon icon = new NotifyIcon();
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 500 };
@@ -107,13 +110,26 @@ class Tray : ApplicationContext
         this.clock = clock;
         reading = new Reading(WriteDown);
         textOff = Path.Combine(store.Dir, "text-off");
-        tracker = new Tracker(outbox) { SendText = !TextIsOff() };
+        disabledFile = Path.Combine(store.Dir, "disabled");
+        tracker = new Tracker(outbox) { SendText = !IsThere(textOff), Enabled = !IsThere(disabledFile) };
 
         menu.Items.Add(status);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(rowsEnd);
+        disable.Checked = !tracker.Enabled;
+        disable.CheckedChanged += (s, e) =>
+        {
+            tracker.Enabled = !disable.Checked;
+            Keep(disabledFile, disable.Checked);
+            Tick();                     // so that the icon follows at once
+        };
+        menu.Items.Add(disable);
         sendText.Checked = tracker.SendText;
-        sendText.CheckedChanged += (s, e) => KeepTextChoice();
+        sendText.CheckedChanged += (s, e) =>
+        {
+            tracker.SendText = sendText.Checked;
+            Keep(textOff, !sendText.Checked);
+        };
         menu.Items.Add(sendText);
         menu.Items.Add("Send test message", null, (s, e) => this.outbox.Add("", "test", "", this.clock()));
         menu.Items.Add("Exit", null, (s, e) => ExitThread());
@@ -140,9 +156,9 @@ class Tray : ApplicationContext
         try
         {
             bool connected = channel.Connected, stuck = outbox.Stuck(clock());
-            Colour colour = Status.Colour(connected, stuck, rows.Any(r => r.Waiting), reading.Failed);
+            Colour colour = Status.Colour(connected, stuck, rows.Any(r => r.Waiting), reading.Failed, !tracker.Enabled);
             icon.Icon = colour == Colour.Grey ? grey : colour == Colour.Yellow ? yellow : blue;
-            icon.Text = Status.Tooltip(Status.Text(name, connected, stuck, reading.Failed));
+            icon.Text = Status.Tooltip(Status.Text(name, connected, stuck, reading.Failed, !tracker.Enabled));
         }
         // A mistake in this program. Left to Windows Forms it would bring up a dialog twice a second,
         // so the first one is written down and the program goes on.
@@ -161,7 +177,7 @@ class Tray : ApplicationContext
     // Brings the status line and the rows of the sessions up to date.
     void Fill()
     {
-        status.Text = Names.MenuText(Status.Text(name, channel.Connected, outbox.Stuck(clock()), reading.Failed));
+        status.Text = Names.MenuText(Status.Text(name, channel.Connected, outbox.Stuck(clock()), reading.Failed, !tracker.Enabled));
 
         const int first = 2;        // after the status line and its separator
         while (menu.Items[first] != rowsEnd)
@@ -177,12 +193,12 @@ class Tray : ApplicationContext
         menu.PerformLayout();
     }
 
-    // True also if it cannot be told: better no text than text the user has turned off.
-    bool TextIsOff()
+    // True also if it cannot be told: better nothing sent than something the user has turned off.
+    static bool IsThere(string path)
     {
         try
         {
-            File.GetAttributes(textOff);
+            File.GetAttributes(path);
             return true;
         }
         catch (FileNotFoundException) { return false; }
@@ -192,16 +208,15 @@ class Tray : ApplicationContext
     }
 
     // If it cannot be kept, the choice lasts for this run.
-    void KeepTextChoice()
+    void Keep(string path, bool there)
     {
-        tracker.SendText = sendText.Checked;
         try
         {
-            if (sendText.Checked) File.Delete(textOff);
+            if (!there) File.Delete(path);
             else
             {
                 Directory.CreateDirectory(store.Dir);
-                File.WriteAllBytes(textOff, new byte[0]);
+                File.WriteAllBytes(path, new byte[0]);
             }
         }
         catch (IOException) { }
