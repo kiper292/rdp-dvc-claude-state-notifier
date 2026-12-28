@@ -1,8 +1,8 @@
 // The main PC side of the Claude notifier: turns lines from the RDP channel into phone messages.
 // mstsc starts plugin.exe through COM when it connects. By hand:
-//   plugin.exe register <topic> [server]
+//   plugin.exe register [<topic> [server]]
 //   plugin.exe unregister
-// How the messages look can be changed in plugin.json, next to plugin.exe.
+// The topic, the server and how the messages look are in plugin.json, next to plugin.exe.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -745,7 +745,7 @@ namespace NotifierPlugin
         const string Clsid = "{8B33E0A8-DA17-4AD2-A957-F709E39049F8}";
         const string AddInKey = @"Software\Microsoft\Terminal Server Client\Default\AddIns\ClaudeNotifier";
         const string ClsidKey = @"Software\Classes\CLSID\" + Clsid;
-        const string SettingsKey = @"Software\claude-notifier-plugin";
+        const string SettingsKey = @"Software\claude-notifier-plugin";     // of version 1.1.0 and older, only deleted
 
         [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint flags);
 
@@ -758,10 +758,10 @@ namespace NotifierPlugin
                 if (string.Equals(command, "-Embedding", StringComparison.OrdinalIgnoreCase))
                     return Quietly(Serve, Path.Combine(
                         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "claude-notifier-plugin.log"));
-                if (command == "register" && (args.Length == 2 || args.Length == 3))
-                    return Register(args[1], args.Length == 3 ? args[2] : "https://ntfy.sh");
+                if (command == "register" && args.Length <= 3)
+                    return Register(args.Length > 1 ? args[1] : null, args.Length > 2 ? args[2] : null);
                 if (command == "unregister" && args.Length == 1) return Unregister();
-                Show("Usage:\n  plugin.exe register <topic> [server]\n  plugin.exe unregister\n\n" +
+                Show("Usage:\n  plugin.exe register [<topic> [server]]\n  plugin.exe unregister\n\n" +
                     "Once registered, mstsc starts the program by itself.");
             }
             catch (Exception e) { Show(e.Message); }
@@ -782,26 +782,42 @@ namespace NotifierPlugin
             }
         }
 
+        // What is not given, null, is taken from plugin.json. Nothing is changed unless all is well.
         static int Register(string topic, string server)
         {
-            if (!Regex.IsMatch(topic, @"^[-_A-Za-z0-9]{1,64}\z"))
+            if (topic != null && !Format.IsTopic(topic))
             {
                 Show("The topic must be 1 to 64 letters, digits, - or _.");
                 return 1;
             }
-            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(SettingsKey))
+            if (server != null && !Format.IsServer(server))
             {
-                key.SetValue("Topic", topic);
-                key.SetValue("Server", server);
+                Show("The server must be an address such as https://ntfy.example.com.");
+                return 1;
             }
+            string old = File.Exists(FormatFile) ? File.ReadAllText(FormatFile) : null;
+            string json = Format.Registered(old, topic, server);
+            if (json == null)
+            {
+                Show(new Format(old).Problem + ". Correct it and register again.");
+                return 1;
+            }
+            Target target = new Format(json).Target;
+            if (target == null)
+            {
+                Show("There is no topic in plugin.json. Use: plugin.exe register <topic>");
+                return 1;
+            }
+            File.WriteAllText(FormatFile, json.Replace("\n", "\r\n"));
+
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(ClsidKey + @"\LocalServer32"))
                 key.SetValue(null, "\"" + Assembly.GetExecutingAssembly().Location + "\"");
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(AddInKey))
                 key.SetValue("Name", Clsid);
+            Registry.CurrentUser.DeleteSubKeyTree(SettingsKey, false);
 
-            WriteFormat();
-            if (Post(server, topic, new Note { Title = "Claude notifier", Text = "notifier installed", Emoji = "bell", Priority = 3 })) return 0;
-            Show("The plugin is registered, but the test message could not be sent to " + server + ".");
+            if (Post(target, new Note { Title = "Claude notifier", Text = "notifier installed", Emoji = "bell", Priority = 3 })) return 0;
+            Show("The plugin is registered, but the test message could not be sent to " + target.Server + ".");
             return 1;
         }
 
@@ -812,14 +828,13 @@ namespace NotifierPlugin
             return 0;
         }
 
-        // True once the server has accepted the message. Never throws.
         // Next to plugin.exe, so that it can be found.
         static string FormatFile
         {
             get { return Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "plugin.json"); }
         }
 
-        // Something to edit, with every setting there is. Without it the defaults count.
+        // Something to edit, with every setting there is.
         static void WriteFormat()
         {
             try
@@ -836,12 +851,14 @@ namespace NotifierPlugin
             return "=?UTF-8?B?" + Convert.ToBase64String(Encoding.UTF8.GetBytes(value)) + "?=";
         }
 
-        static bool Post(string server, string topic, Note note)
+        // True once the server has accepted the message. Never throws. False without a target.
+        static bool Post(Target target, Note note)
         {
+            if (target == null) return false;
             try
             {
                 ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-                HttpWebRequest request = (HttpWebRequest)WebRequest.Create(server.TrimEnd('/') + "/" + topic);
+                HttpWebRequest request = (HttpWebRequest)WebRequest.Create(target.Server.TrimEnd('/') + "/" + target.Topic);
                 request.Method = "POST";
                 request.ContentType = "text/plain; charset=utf-8";
                 request.Timeout = request.ReadWriteTimeout = 10000;
@@ -859,36 +876,20 @@ namespace NotifierPlugin
             catch (Exception) { return false; }
         }
 
-        // Leaves both as they are unless both are there.
-        static void ReadSettings(ref string topic, ref string server)
-        {
-            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(SettingsKey))
-            {
-                if (key == null) return;
-                string t = key.GetValue("Topic") as string, s = key.GetValue("Server") as string;
-                if (t == null || s == null) return;
-                topic = t;
-                server = s;
-            }
-        }
-
         // Serves mstsc until there is none left and nothing more to tell the phone.
         static int Serve()
         {
-            string topic = null, server = null;
-            ReadSettings(ref topic, ref server);
-            if (topic == null) return 1;
-
             WriteFormat();
             Stopwatch clock = Stopwatch.StartNew();
-            // Read again at each post, so that a later register counts while we still run. If that
-            // fails, the values of before serve. The same goes for a change in plugin.json.
+            // Read again at each post, so that a change counts while we still run. Without a valid topic
+            // and server the last ones serve; if there are none yet, the message waits for them.
+            Target target = null;
             Relay relay = new Relay(message =>
             {
-                try { ReadSettings(ref topic, ref server); }
-                catch (Exception) { }
-                Note note = Format.Read(FormatFile).Apply(message);
-                return note == null || Post(server, topic, note);       // turned off counts as done
+                Format format = Format.Read(FormatFile);
+                target = format.Target ?? target;
+                Note note = format.Apply(message);
+                return note == null || Post(target, note);              // turned off counts as done
             });
             Guid clsid = new Guid(Clsid);
             int cookie;

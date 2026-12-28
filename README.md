@@ -69,6 +69,7 @@ The compiler is part of Windows. The result is `bin\claude-notifier.exe` for the
 1. Copy `bin\plugin.exe` to a permanent folder that you can write to. It needs no other file.
 2. In that folder, run `.\plugin.exe register <topic>`. Your phone should show `notifier installed`.
    To use your own ntfy server, add its address: `.\plugin.exe register <topic> https://ntfy.example.com`
+   Both are written into `plugin.json`, next to `plugin.exe`.
 3. Close all mstsc windows and connect again. Do not start mstsc as administrator: it would not find the
    plugin.
 
@@ -108,16 +109,21 @@ Messages start with the name of the connection in the mstsc window title: the na
 the address you typed. If it cannot be read, they start with `remote`. To use another name, write it into the first line of `%LOCALAPPDATA%\claude-notifier\name.txt`
 on the remote PC and restart the tray program.
 
-### Change the messages
+### Settings
 
-The plugin creates `plugin.json` next to `plugin.exe` on the main PC, with a line for each kind of message:
+They are in `plugin.json`, next to `plugin.exe` on the main PC: where the messages go, and a line for each
+kind of message:
 
 ```json
-"finished": { "send": true, "words": "finished", "emoji": "white_check_mark", "priority": 3, "length": 1000, "markdown": true },
+"server":     "https://ntfy.sh",
+"topic":      "my-long-random-topic",
+"finished":   { "send": true, "words": "finished", "emoji": "white_check_mark", "priority": 3, "length": 1000, "markdown": true },
 ```
 
 | Setting | Meaning |
 |---|---|
+| `server` | the address of the ntfy server, with `https://` or `http://` |
+| `topic` | the ntfy topic: 1 to 64 letters, digits, `-` or `_` |
 | `send` | `false` turns this kind of message off |
 | `words` | what the title says after the connection and the folder |
 | `emoji` | an [emoji short code](https://docs.ntfy.sh/emojis/), or empty for none |
@@ -126,8 +132,15 @@ The plugin creates `plugin.json` next to `plugin.exe` on the main PC, with a lin
 | `markdown` | whether the text is shown as Markdown |
 
 `lost` and `back` are the lines for `signal lost` and `signal back`. A change counts from the next message;
-nothing has to be restarted. If something in the file is wrong, the default is used for it, and the messages
-say what to check. To get the defaults back, delete the file.
+nothing has to be restarted. After a change of the topic or the server, choose `Send test message` in the tray
+menu to see that it arrives.
+
+If something in the file is wrong, the default is used for it, and the messages say what to check. The topic
+and the server have no such default: a running plugin goes on with the last valid ones, but one that starts
+without valid ones sends nothing until you correct the file, and the tray icon turns grey.
+
+To get the defaults back, delete the file. The topic is lost with it, so run `.\plugin.exe register <topic>`
+again, with the address if you use your own server.
 
 Whenever mstsc starts the plugin, it creates the file if it is missing, and adds settings that a newer version
 brings. Your own values stay. A file with a mistake is left as it is.
@@ -135,8 +148,10 @@ brings. Your own values stay. A file with a mistake is left as it is.
 ### Update or move
 
 - **Main PC:** close all mstsc windows and wait until `plugin.exe` is gone from Task Manager, a little over a
-  minute. Until then Windows locks the file. Then replace it; `plugin.json` can stay. If you move it, take `plugin.json` along and
-  register it again.
+  minute. Until then Windows locks the file. Then replace it; `plugin.json` can stay. If you move it, take
+  `plugin.json` along and run `.\plugin.exe register` in the new folder.
+- **From 1.1.0 or older:** the topic was not in `plugin.json` then. After replacing `plugin.exe`, run
+  `.\plugin.exe register <topic>` once, with the address if you use your own server.
 - **Remote PC:** choose `Exit` in the tray menu before you build, because Windows locks a running program.
   If you move the folder, update the path in the hooks and in the shortcut.
 
@@ -153,7 +168,7 @@ brings. Your own values stay. A file with a mistake is left as it is.
 
 1. Close all mstsc windows and wait until `plugin.exe` is gone from Task Manager, a little over a minute.
 2. Run `.\plugin.exe unregister`. This removes everything it wrote to the registry.
-3. Delete `plugin.exe` and `plugin.json`.
+3. Delete `plugin.exe` and `plugin.json`, which holds your topic.
 
 ## Good to know
 
@@ -168,6 +183,7 @@ brings. Your own values stay. A file with a mistake is left as it is.
 ## Privacy
 
 - ntfy.sh is a public service. Use a topic nobody can guess, or your own server.
+- `plugin.json` holds the topic. Take it out before you show the file to anyone.
 - Each message holds the connection's name, a folder name and up to 1000 characters of Claude's own text
   (`length` in `plugin.json`),
   which can include code or file names. Untick `Send Claude's text` in the tray menu to leave the text out,
@@ -206,7 +222,7 @@ bin\tests.exe
 bin\live.exe
 ```
 
-`live.exe` plays mstsc and ntfy against the real `plugin.exe` and takes about two and a half minutes. It
+`live.exe` plays mstsc and ntfy against the real `plugin.exe` and takes about a minute and a half. It
 registers the plugin for your user and removes it again. It refuses to run where the plugin is already
 registered.
 

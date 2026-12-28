@@ -1,5 +1,5 @@
 // Plays both mstsc and ntfy on this PC against the real plugin.exe. Run bin\live.exe after build.ps1;
-// it takes about two and a half minutes and leaves nothing in the registry.
+// it takes about a minute and a half and leaves nothing in the registry.
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -153,11 +153,29 @@ static class Live
 
     static void Checks(DateTime start)
     {
-        int code = Run("register test " + Server);
-        string post = NextPost(5);
-        Check("1 register posts the test message", code == 0 && post == "/test Claude notifier: notifier installed", "exit " + code + ", " + post);
+        File.WriteAllText(FormatFile, "{");
+        int code = Run("register test " + Server, 5);       // ends in a message box
+        string post = NextPost(0);
+        Check("1 register leaves a broken file alone",
+            code == -1 && post == null && File.ReadAllText(FormatFile) == "{" && !Exists(AddInKey), "exit " + code + ", " + post);
+        File.Delete(FormatFile);
+        code = Run("register", 5);
+        Check("1 register needs a topic", code == -1 && !Exists(AddInKey), "exit " + code);
 
-        Check("1 register writes plugin.json", File.Exists(FormatFile), "no file");
+        using (RegistryKey key = Registry.CurrentUser.CreateSubKey(SettingsKey)) key.SetValue("Topic", "old");
+        code = Run("register first " + Server);
+        post = NextPost(5);
+        Check("1 register posts the test message", code == 0 && post == "/first Claude notifier: notifier installed", "exit " + code + ", " + post);
+        Check("1 register removes the old settings", !Exists(SettingsKey), "the key is still there");
+        code = Run("register test");
+        post = NextPost(5);
+        Check("1 register keeps the server", code == 0 && post == "/test Claude notifier: notifier installed", "exit " + code + ", " + post);
+        string before = File.ReadAllText(FormatFile);
+        code = Run("register");
+        post = NextPost(5);
+        Check("1 register alone uses the file", code == 0 && post == "/test Claude notifier: notifier installed" &&
+            File.ReadAllText(FormatFile) == before, "exit " + code + ", " + post);
+
         // From an older version, with a change of the user; COM starts the plugin below.
         string written, format = File.ReadAllText(FormatFile);
         File.WriteAllText(FormatFile, format.Replace("\"length\": 1000, ", "").Replace("needs permission", "asks"));
@@ -227,13 +245,18 @@ static class Live
             post.Length > 1500 && post.EndsWith("\u043e\u2026") && written == "ack\tlong", post.Length + " characters, " + written);
         File.Delete(FormatFile);
 
-        SetTopic("other");                      // what register does while the plugin runs
+        SetTopic("other");
         Send(channel, "alert\tmoved\tqt5\tfinished\t");
         post = NextPost(5);
         written = NextWrite(mstsc, 5);
         Check("4 a changed topic is used from the next post",
             post == "/other office / qt5: finished" && written == "ack\tmoved", post + ", " + written);
         SetTopic("test");
+        Send(channel, "alert\tagain\tqt5\tfinished\t");
+        post = NextPost(5);
+        written = NextWrite(mstsc, 5);
+        File.Delete(FormatFile);                // from here on the plugin has to remember the topic
+        Check("4 and so is the next change", post == "/test office / qt5: finished" && written == "ack\tagain", post + ", " + written);
 
         hold = 5000;
         Send(channel, "alert\tslow\tqt5\tquestion\t");
@@ -269,18 +292,49 @@ static class Live
         {
             Console.WriteLine("skip 7 a real mstsc is running, so the plugin has to stay");
             skipped++;
+            End(servers[0]);                    // or COM would hand it out again below
         }
         else
             Check("7 it ends by itself", servers[0].WaitForExit(70000), "still running");
 
+        File.WriteAllText(FormatFile, "{");
+        hr = Within(150, () => CoCreateInstance(ref clsid, IntPtr.Zero, 4 /* CLSCTX_LOCAL_SERVER */, ref iid, out instance));
+        Check("8 COM starts the plugin with a broken file", hr == 0, "0x" + hr.ToString("X8"));
+        plugin = (IWTSPlugin)instance;
+        mstsc = new FakeMstsc();
+        hr = Within(10, () => plugin.Initialize(mstsc));
+        if (hr == 0) hr = Within(10, () => mstsc.Callback.OnNewChannelConnection(mstsc, null, out accept, out channel));
+        Check("8 it accepts the channel", hr == 0 && accept && channel != null, "0x" + hr.ToString("X8"));
+        Send(channel, "hello\t1\tsender\toffice");
+        Send(channel, "alert\tbroken\tqt5\tfinished\t");
+        post = NextPost(3);
+        written = NextWrite(mstsc, 0);
+        Check("8 nothing is posted or confirmed", post == null && written == null, post + ", " + written);
+        SetTopic("test");
+        Send(channel, "alert\tbroken\tqt5\tfinished\t");
+        post = NextPost(5);
+        written = NextWrite(mstsc, 5);
+        Check("8 once the file is corrected, the message goes out",
+            post == "/test office / qt5: finished" && written == "ack\tbroken", post + ", " + written);
+        foreach (Process p in Started(start)) End(p);
+
+        before = File.ReadAllText(FormatFile);
         code = Run("unregister");
-        Check("8 unregister removes the three keys", code == 0 && !Keys.Any(Exists),
+        Check("9 unregister removes the registry keys", code == 0 && !Keys.Any(Exists),
             "exit " + code + ", left: " + string.Join(", ", Keys.Where(Exists)));
+        Check("9 unregister leaves plugin.json", File.Exists(FormatFile) && File.ReadAllText(FormatFile) == before, "changed or gone");
     }
 
     static void SetTopic(string topic)
     {
-        using (RegistryKey key = Registry.CurrentUser.OpenSubKey(SettingsKey, true)) key.SetValue("Topic", topic);
+        File.WriteAllText(FormatFile, "{\"topic\":\"" + topic + "\",\"server\":\"" + Server + "\"}");
+    }
+
+    static void End(Process p)
+    {
+        try { p.Kill(); }
+        catch (InvalidOperationException) { }   // it has ended by itself
+        p.WaitForExit(5000);
     }
 
     static void Cleanup(DateTime start)
@@ -313,12 +367,12 @@ static class Live
         using (RegistryKey key = Registry.CurrentUser.OpenSubKey(path)) return key != null;
     }
 
-    // The exit code of plugin.exe. A message box would keep it open, so it gets 30 seconds.
-    static int Run(string arguments)
+    // The exit code of plugin.exe, or -1 if it has to be ended because a message box keeps it open.
+    static int Run(string arguments, int seconds = 30)
     {
         using (Process p = Process.Start(new ProcessStartInfo(Exe, arguments) { UseShellExecute = false }))
         {
-            if (p.WaitForExit(30000)) return p.ExitCode;
+            if (p.WaitForExit(seconds * 1000)) return p.ExitCode;
             p.Kill();
             p.WaitForExit(5000);
             return -1;
