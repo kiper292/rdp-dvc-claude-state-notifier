@@ -7,10 +7,11 @@ using System.Collections.Generic;
 class Outbox
 {
     const long ResendAfter = 15000, StuckAfter = 30000, DropAfter = 600000;
+    const int ShortLength = 200;
 
     class Item
     {
-        public string Id, Line;
+        public string Id, Line, ShortLine;
         public long Added;
         public long? FirstSent, LastSent;       // null until sent
     }
@@ -23,8 +24,9 @@ class Outbox
     public void Add(string project, string reason, string text, long now)
     {
         string id = Guid.NewGuid().ToString("N");
-        string line = "alert\t" + id + "\t" + project + "\t" + reason + "\t" + text;
-        lock (gate) items.Add(new Item { Id = id, Line = line, Added = now });
+        string start = "alert\t" + id + "\t" + project + "\t" + reason + "\t";
+        var item = new Item { Id = id, Line = start + text, ShortLine = start + Names.Cut(text, ShortLength), Added = now };
+        lock (gate) items.Add(item);
     }
 
     // The lines to send now; they count as sent.
@@ -37,9 +39,10 @@ class Outbox
             foreach (Item item in items)
             {
                 if (!newChannel && item.LastSent != null && now - item.LastSent < ResendAfter) continue;
+                // Without an answer, the text may have been too long: older plugins ignore long lines.
+                lines.Add(item.LastSent == null ? item.Line : item.ShortLine);
                 item.LastSent = now;
                 if (item.FirstSent == null) item.FirstSent = now;
-                lines.Add(item.Line);
             }
         }
         return lines;

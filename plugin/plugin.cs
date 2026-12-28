@@ -207,20 +207,20 @@ namespace NotifierPlugin
         {
             public bool Send, Markdown;
             public string Words, Emoji;
-            public int Priority;
+            public int Priority, Length;
         }
 
         // Also what a new plugin.json holds.
         public static readonly string Defaults = @"{
-  'finished':   { 'send': true, 'words': 'finished', 'emoji': 'white_check_mark', 'priority': 3, 'markdown': true },
-  'question':   { 'send': true, 'words': 'has a question', 'emoji': 'question', 'priority': 3, 'markdown': true },
-  'plan':       { 'send': true, 'words': 'has a plan to approve', 'emoji': 'clipboard', 'priority': 3, 'markdown': true },
-  'permission': { 'send': true, 'words': 'needs permission', 'emoji': 'lock', 'priority': 3, 'markdown': false },
-  'input':      { 'send': true, 'words': 'needs your input', 'emoji': 'speech_balloon', 'priority': 3, 'markdown': false },
-  'error':      { 'send': true, 'words': 'stopped by an API error', 'emoji': 'rotating_light', 'priority': 3, 'markdown': false },
-  'test':       { 'send': true, 'words': 'test message', 'emoji': 'bell', 'priority': 3, 'markdown': false },
-  'lost':       { 'send': true, 'words': 'signal lost', 'emoji': 'electric_plug', 'priority': 3, 'markdown': false },
-  'back':       { 'send': true, 'words': 'signal back', 'emoji': 'electric_plug', 'priority': 3, 'markdown': false }
+  'finished':   { 'send': true, 'words': 'finished', 'emoji': 'white_check_mark', 'priority': 3, 'length': 1000, 'markdown': true },
+  'question':   { 'send': true, 'words': 'has a question', 'emoji': 'question', 'priority': 3, 'length': 1000, 'markdown': true },
+  'plan':       { 'send': true, 'words': 'has a plan to approve', 'emoji': 'clipboard', 'priority': 3, 'length': 1000, 'markdown': true },
+  'permission': { 'send': true, 'words': 'needs permission', 'emoji': 'lock', 'priority': 3, 'length': 1000, 'markdown': false },
+  'input':      { 'send': true, 'words': 'needs your input', 'emoji': 'speech_balloon', 'priority': 3, 'length': 1000, 'markdown': false },
+  'error':      { 'send': true, 'words': 'stopped by an API error', 'emoji': 'rotating_light', 'priority': 3, 'length': 1000, 'markdown': false },
+  'test':       { 'send': true, 'words': 'test message', 'emoji': 'bell', 'priority': 3, 'length': 1000, 'markdown': false },
+  'lost':       { 'send': true, 'words': 'signal lost', 'emoji': 'electric_plug', 'priority': 3, 'length': 1000, 'markdown': false },
+  'back':       { 'send': true, 'words': 'signal back', 'emoji': 'electric_plug', 'priority': 3, 'length': 1000, 'markdown': false }
 }
 ".Replace("\r", "").Replace("'", "\"");
 
@@ -254,7 +254,7 @@ namespace NotifierPlugin
             return new Note
             {
                 Title = m.From + (bare ? "" : ": " + kind.Words),
-                Text = text.Replace('\u2028', '\n') + (problem == null ? "" : "\n\n(" + problem + ")"),
+                Text = Cut(text, kind.Length).Replace('\u2028', '\n') + (problem == null ? "" : "\n\n(" + problem + ")"),
                 Emoji = kind.Emoji,
                 Priority = kind.Priority,
                 Markdown = markdown
@@ -293,6 +293,30 @@ namespace NotifierPlugin
             if (problem == null) problem = "plugin.json: check " + where;
         }
 
+        // At most max characters and 3500 bytes, which leaves room below ntfy's 4096. A cut is marked, and
+        // made at the end of a word if one is near.
+        static string Cut(string text, int max)
+        {
+            const int Bytes = 3500, Near = 30;
+            if (text.Length <= max && Encoding.UTF8.GetByteCount(text) <= Bytes) return text;
+            int end = 0, bytes = 3;                 // of the mark
+            while (end < text.Length)
+            {
+                int step = char.IsSurrogatePair(text, end) ? 2 : 1;
+                bytes += Encoding.UTF8.GetByteCount(text.Substring(end, step));
+                if (end + step > max - 1 || bytes > Bytes) break;
+                end += step;
+            }
+            if (end < text.Length && !char.IsWhiteSpace(text[end]))
+                for (int i = end - 1; i > 0 && i >= end - Near; i--)
+                    if (char.IsWhiteSpace(text[i]))
+                    {
+                        end = i;
+                        break;
+                    }
+            return text.Substring(0, end).TrimEnd() + "\u2026";
+        }
+
         static bool Set(Kind kind, string field, object value)
         {
             string s = value as string;
@@ -301,6 +325,7 @@ namespace NotifierPlugin
             else if (field == "words" && s != null && s.Trim() != "" && s.Length <= 100 && !s.Any(char.IsControl)) kind.Words = s;
             else if (field == "emoji" && s != null && Regex.IsMatch(s, @"^[-+_,A-Za-z0-9]{0,100}\z")) kind.Emoji = s;
             else if (field == "priority" && value is int && (int)value >= 1 && (int)value <= 5) kind.Priority = (int)value;
+            else if (field == "length" && value is int && (int)value >= 20 && (int)value <= Relay.TextLength) kind.Length = (int)value;
             else return false;
             return true;
         }
@@ -325,7 +350,8 @@ namespace NotifierPlugin
     public class Relay
     {
         const long LostAfter = 60000, RetryAfter = 15000, DropAfter = 600000;
-        const int NameLength = 40, TextLength = 200;
+        const int NameLength = 40;
+        internal const int TextLength = 3000;   // the Format cuts further
         const int IdLength = 64, MaxSenders = 32;
 
         // What an alert may be about.
@@ -548,7 +574,7 @@ namespace NotifierPlugin
         readonly Link link;
         readonly ReplyQueue replies = new ReplyQueue();
         readonly int client;                    // the process of mstsc, 0 if unknown
-        const uint MessageLimit = 1000;         // in bytes; no line of the notifier is as long
+        const uint MessageLimit = 4000;         // in bytes; no line of the notifier is as long
 
         public ChannelCallback(IWTSVirtualChannel channel, Relay relay, Stopwatch clock, int client)
         {

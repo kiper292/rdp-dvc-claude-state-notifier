@@ -235,11 +235,10 @@ static partial class Tests
 
         Check("relay: text is the second line", Posts("server1", Question + "Update the installer?") == Head + "\nUpdate the installer?");
         Check("relay: no text, no line break", Posts("server1", Question) == Head);
-        Check("relay: long text is cut to 200", Posts("server1", Question + new string('t', 300)) == Head + "\n" + new string('t', 200));
+        Check("relay: 1000 characters fit", Posts("server1", Question + new string('t', 1000)) == Head + "\n" + new string('t', 1000));
+        Check("relay: longer text is cut to 1000", Posts("server1", Question + new string('t', 1001)) == Head + "\n" + new string('t', 999) + "\u2026");
         Check("relay: the cut keeps surrogate pairs whole in text",
-            Posts("server1", Question + new string('t', 199) + Smile + "more") == Head + "\n" + new string('t', 199));
-        Check("relay: a pair that fits stays",
-            Posts("server1", Question + new string('t', 198) + Smile + "more") == Head + "\n" + new string('t', 198) + Smile);
+            Posts("server1", Question + new string('t', 998) + Smile + "more") == Head + "\n" + new string('t', 998) + "\u2026");
         Check("relay: the cut keeps surrogate pairs whole in names",
             Posts(new string('n', 39) + Smile + "more", Question) == new string('n', 39) + " / qt5: has a question");
         Check("relay: control characters leave the text", Posts("server1", Question + "a\u0007b\nc") == Head + "\nabc");
@@ -314,11 +313,16 @@ static partial class Tests
         Check("config: the rest stays", n.Title == "a / b: finished" && n.Emoji == "white_check_mark" && n.Priority == 1 && n.Markdown);
         Check("config: other kinds stay", With("{\"lost\":{\"send\":false}}").Priority == 3);
         Check("config: turned off", With("{\"lost\":{\"send\":false}}", "lost", "") == null);
+        string words = string.Join(" ", Enumerable.Repeat("word", 1000));
+        Check("config: length", With("{\"finished\":{\"length\":50}}", "finished", words).Text == string.Join(" ", Enumerable.Repeat("word", 10)) + "\u2026");
+        Check("config: length up to 3000", With("{\"finished\":{\"length\":3000}}", "finished", words).Text.Length > 2990);
+        n = With("{\"finished\":{\"length\":3000}}", "finished", new string('\u0416', 3000));
+        Check("config: never more than ntfy takes", Encoding.UTF8.GetByteCount(n.Text) <= 3500 && n.Text.EndsWith("\u2026"));
         Check("config: no emoji", With("{\"finished\":{\"emoji\":\"\"}}").Emoji == "");
 
         foreach (string json in new[] { "", "null", "{", "[]", "{\"finished\":{},}x" })
             Check("config: not JSON: " + json, IsDefault(With(json), "\n\n(plugin.json is not valid JSON)"));
-        string[] wrong = { "\"priority\":6", "\"priority\":0", "\"priority\":\"5\"", "\"words\":\"\"", "\"words\":\"a\\nb\"", "\"emoji\":\"a\\r\\nX: y\"", "\"send\":\"no\"", "\"markdown\":null", "\"colour\":1" };
+        string[] wrong = { "\"priority\":6", "\"priority\":0", "\"priority\":\"5\"", "\"words\":\"\"", "\"words\":\"a\\nb\"", "\"emoji\":\"a\\r\\nX: y\"", "\"send\":\"no\"", "\"markdown\":null", "\"colour\":1", "\"length\":19", "\"length\":3001", "\"length\":\"9\"" };
         foreach (string field in wrong)
             Check("config: wrong value: " + field, IsDefault(With("{\"finished\":{" + field + "}}"),
                 "\n\n(plugin.json: check finished, " + field.Split('"')[1] + ")"));
@@ -436,8 +440,8 @@ static partial class Tests
             relay.Work(0);
             return posts;
         };
-        Check("limit: a message of 1000 bytes is taken", posted(1000) == 1);
-        Check("limit: a message of 1001 bytes is ignored", posted(1001) == 0);
+        Check("limit: a message of 4000 bytes is taken", posted(4000) == 1);
+        Check("limit: a message of 4001 bytes is ignored", posted(4001) == 0);
 
         var r = new Rig();
         r.Hello();

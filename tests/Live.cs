@@ -211,6 +211,15 @@ static class Live
         Check("4 a kind that is turned off is only acknowledged", post == null && written == "ack\toff", post + ", " + written);
         File.Delete(FormatFile);
 
+        string words = string.Join(" ", Enumerable.Repeat("\u0441\u043b\u043e\u0432\u043e", 300));    // over 3000 bytes
+        File.WriteAllText(FormatFile, "{\"finished\":{\"length\":1600}}");
+        Send(channel, "alert\tlong\tqt5\tfinished\t" + words.Substring(0, 1700));
+        post = NextPost(5);
+        written = NextWrite(mstsc, 5);
+        Check("4 a long text is cut where plugin.json says",
+            post.Length > 1500 && post.EndsWith("\u043e\u2026") && written == "ack\tlong", post.Length + " characters, " + written);
+        File.Delete(FormatFile);
+
         SetTopic("other");                      // what register does while the plugin runs
         Send(channel, "alert\tmoved\tqt5\tfinished\t");
         post = NextPost(5);

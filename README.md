@@ -113,7 +113,7 @@ on the remote PC and restart the tray program.
 The plugin creates `plugin.json` next to `plugin.exe` on the main PC, with a line for each kind of message:
 
 ```json
-"finished": { "send": true, "words": "finished", "emoji": "white_check_mark", "priority": 3, "markdown": true },
+"finished": { "send": true, "words": "finished", "emoji": "white_check_mark", "priority": 3, "length": 1000, "markdown": true },
 ```
 
 | Setting | Meaning |
@@ -122,11 +122,13 @@ The plugin creates `plugin.json` next to `plugin.exe` on the main PC, with a lin
 | `words` | what the title says after the connection and the folder |
 | `emoji` | an [emoji short code](https://docs.ntfy.sh/emojis/), or empty for none |
 | `priority` | 1 to 5: how urgently the phone tells you. 3 is normal, 1 and 2 are silent, 5 is urgent |
+| `length` | the most characters of Claude's text, 20 to 3000. Longer text is cut and ends in `…`. ntfy also has a limit in bytes, so Cyrillic text ends at about 1750 |
 | `markdown` | whether the text is shown as Markdown |
 
 `lost` and `back` are the lines for `signal lost` and `signal back`. A change counts from the next message;
 nothing has to be restarted. If something in the file is wrong, the default is used for it, and the messages
-say what to check. To get the defaults back, delete the file: the plugin creates it again the next time mstsc
+say what to check. A setting that is missing has its default, so a file from
+an older version keeps working. To get the defaults back, delete the file: the plugin creates it again the next time mstsc
 starts it.
 
 ### Update or move
@@ -165,13 +167,14 @@ starts it.
 ## Privacy
 
 - ntfy.sh is a public service. Use a topic nobody can guess, or your own server.
-- Each message holds the connection's name, a folder name and up to 200 characters of Claude's own text,
+- Each message holds the connection's name, a folder name and up to 1000 characters of Claude's own text
+  (`length` in `plugin.json`),
   which can include code or file names. Untick `Send Claude's text` in the tray menu to leave the text out,
   and use `name.txt` to hide a real server name.
 - Pictures in Claude's text become links, so that the phone does not load anything by itself.
 - The channel is a way out of the remote PC. If that PC is isolated on purpose, ask whoever is
   responsible for it first.
-- The plugin accepts only known kinds of messages, and cuts names to 40 characters and texts to 200. Any
+- The plugin accepts only known kinds of messages, and cuts names to 40 characters and texts to `length`. Any
   program in the same remote session can still use the channel to send short texts to your topic.
 - Nothing can be sent from the main PC to Claude: the plugin only answers with confirmations.
 
@@ -192,7 +195,8 @@ Reasons: `finished`, `question`, `plan`, `permission`, `input`, `error`, `test`.
 
 An unconfirmed alert is sent again every 15 seconds and dropped after 10 minutes. The plugin remembers the
 ids it has posted, so an alert that is sent again does not normally reach the phone twice. It can if ntfy
-accepted it but answered too late. Messages over 1000 bytes are ignored.
+accepted it but answered too late. Messages over 4000 bytes are ignored.
+A long text is only sent once: if it is not confirmed, the next tries carry its first 200 characters.
 
 ## Tests
 

@@ -39,7 +39,7 @@ static class Names
         bool empty = false;
         foreach (string line in (text ?? "").Replace("\r\n", "\n").Split('\n', '\r', LineBreak, '\u2029'))
         {
-            string clean = Clean(line, max);
+            string clean = Clean(line, max + 2);        // so that Cut sees that there was more
             if (clean == "")
             {
                 empty = s.Length > 0;
@@ -51,8 +51,31 @@ static class Names
             s.Append(clean);
             if (s.Length > max) break;
         }
-        if (s.Length > max) s.Length = max > 0 && char.IsHighSurrogate(s[max - 1]) ? max - 1 : max;
-        return s.ToString().TrimEnd(' ', LineBreak);
+        return Cut(s.ToString(), max);
+    }
+
+    // At most max characters and 3500 bytes, which leaves room below ntfy's 4096. A cut is marked, and
+    // made at the end of a word if one is near.
+    public static string Cut(string text, int max)
+    {
+        const int Bytes = 3500, Near = 30;
+        if (text.Length <= max && Encoding.UTF8.GetByteCount(text) <= Bytes) return text;
+        int end = 0, bytes = 3;                 // of the mark
+        while (end < text.Length)
+        {
+            int step = char.IsSurrogatePair(text, end) ? 2 : 1;
+            bytes += Encoding.UTF8.GetByteCount(text.Substring(end, step));
+            if (end + step > max - 1 || bytes > Bytes) break;
+            end += step;
+        }
+        if (end < text.Length && !char.IsWhiteSpace(text[end]))
+            for (int i = end - 1; i > 0 && i >= end - Near; i--)
+                if (char.IsWhiteSpace(text[i]))
+                {
+                    end = i;
+                    break;
+                }
+        return text.Substring(0, end).TrimEnd() + "\u2026";
     }
 
     public const int ProjectLength = 40;

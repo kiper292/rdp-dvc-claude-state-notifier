@@ -36,7 +36,7 @@ static class Rules
     static readonly string[] QuestionTools = { "AskUserQuestion", "ExitPlanMode" };
     static readonly string[] OverStatuses = { "completed", "failed", "killed", "stopped" };
 
-    const int TextLength = 200;
+    const int TextLength = 3000;    // the plugin cuts it to what plugin.json says
 
     // Returns null when the session has ended.
     public static Session Apply(Session old, IDictionary<string, object> ev, int pid, string projectDir = "")
@@ -171,7 +171,7 @@ static class Rules
     // What Claude wrote, with its line breaks.
     static string Short(string text) { return Names.CleanLines(text, TextLength); }
 
-    static string Line(string text) { return Names.Clean(text, TextLength); }
+    static string Line(string text) { return Names.Cut(Names.Clean(text, TextLength + 2), TextLength); }
 
     // Never null: a missing or unexpected value reads as an object without fields.
     static IDictionary<string, object> Map(IDictionary<string, object> ev, string key)

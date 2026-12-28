@@ -29,8 +29,15 @@ static partial class Tests
         Check("lines: every kind of line break", Names.CleanLines("a\r\nb\nc\rd\u2028e", 40) == "a\u2028b\u2028c\u2028d\u2028e");
         Check("lines: each line is cleaned", Names.CleanLines("  a \t b  \n\u0001 c", 40) == "a b\u2028c");
         Check("lines: at most one empty line, none at the ends", Names.CleanLines("\n\na\n\n \n\nb\n\n", 40) == "a\u2028\u2028b");
-        Check("lines: the cut", Names.CleanLines("abc\ndef", 5) == "abc\u2028d" && Names.CleanLines("abc\ndef", 4) == "abc");
-        Check("lines: a surrogate pair is not split", Names.CleanLines("a\nb\ud83d\ude00", 4) == "a\u2028b");
+        Check("lines: the cut", Names.CleanLines("abc\ndefg", 6) == "abc\u2026" && Names.CleanLines("abc\ndef", 7) == "abc\u2028def");
+        Check("lines: one long line is marked too", Names.CleanLines(new string('x', 100), 10) == new string('x', 9) + "\u2026");
+        Check("cut: what fits stays", Names.Cut("ab cd", 5) == "ab cd");
+        Check("cut: at the end of a word", Names.Cut("one two three", 9) == "one two\u2026");
+        Check("cut: right after a word", Names.Cut("one two three", 8) == "one two\u2026");
+        Check("cut: a long word is cut inside", Names.Cut("a " + new string('x', 99), 60) == "a " + new string('x', 57) + "\u2026");
+        Check("cut: a surrogate pair is not split", Names.Cut("abc\ud83d\ude00def", 5) == "abc\u2026");
+        string cut = Names.Cut(new string('\u0416', 3000), 3000);
+        Check("cut: at most 3500 bytes", cut.Length == 1749 && Encoding.UTF8.GetByteCount(cut) <= 3500);
         Check("lines: null is empty", Names.CleanLines(null, 3) == "");
     }
 

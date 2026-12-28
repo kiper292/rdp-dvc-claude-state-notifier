@@ -12,6 +12,7 @@ static partial class Tests
         ResendTests();
         StuckTests();
         BeatTests();
+        LongTextTests();
         BothSidesTests();
     }
 
@@ -120,6 +121,21 @@ static partial class Tests
         Check("protocol: answered after a beat", p.Answered);
         p.Opened(200);
         Check("protocol: not answered on a new channel", !p.Answered);
+    }
+
+    // A plugin from before long texts ignores them, so a long text is only tried once.
+    static void LongTextTests()
+    {
+        string words = string.Join(" ", System.Linq.Enumerable.Repeat("word", 100));
+        var outbox = new Outbox();
+        outbox.Add("qt5", "finished", words, 0);
+        outbox.Add("qt5", "finished", "short", 0);
+        IList<string> first = outbox.Due(0, true), again = outbox.Due(15000, false);
+        Check("outbox: the whole text first", first[0].EndsWith("\t" + words));
+        string rest = again[0].Split('\t')[4];
+        Check("outbox: at most 200 characters when sent again", rest.Length <= 200 && rest.EndsWith("word\u2026"));
+        Check("outbox: with the same id", first[0].Split('\t')[1] == again[0].Split('\t')[1]);
+        Check("outbox: a short text stays the same", first[1] == again[1]);
     }
 
     static void BothSidesTests()
