@@ -160,12 +160,19 @@ static partial class Tests
         t.Tracker.Enabled = false;
         Check("disabled: a message that still waits is not sent", t.Outbox.Due(0, true).Count == 0);
         t.Outbox.Add("", "test", "", 0);
+        t.Tracker.Enabled = false;
         Check("disabled: a test message is sent", t.Outbox.Due(0, true).Count == 1);
 
         const string Off = "server1: notifications disabled";
         Check("status: disabled wins over the connection", Status.Text("server1", true, false, false, true) == Off
             && Status.Text("server1", false, true, false, true) == Off);
         Check("status: an error wins over disabled", Status.Text("server1", true, false, true, true) == "server1: error, see error.log");
+        Check("status: a problem with the settings", Status.Text("server1", true, false, false, true, "check x") == "server1: check x"
+            && Status.Text("server1", true, false, false, false, "check x") == "server1: check x");
+        Check("status: an error wins over it", Status.Text("server1", true, false, true, true, "check x") == "server1: error, see error.log");
+        Check("status: and so does what keeps messages back", Status.Text("server1", false, false, false, false, "check x") == "server1: not connected"
+            && Status.Text("server1", true, true, false, false, "check x") == "server1: phone service not reachable");
+        Check("menu text: a capital letter", Names.Capital("has a question") == "Has a question" && Names.Capital("") == "");
         Check("status: grey while disabled", Status.Colour(true, false, true, false, true) == Colour.Grey);
     }
 

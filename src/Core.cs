@@ -36,7 +36,7 @@ static class Rules
     static readonly string[] QuestionTools = { "AskUserQuestion", "ExitPlanMode" };
     static readonly string[] OverStatuses = { "completed", "failed", "killed", "stopped" };
 
-    const int TextLength = 3000;    // the plugin cuts it to what plugin.json says
+    const int TextLength = 3000;    // the plugin cuts it to what claude-notifier-plugin.json says
 
     // Returns null when the session has ended.
     public static Session Apply(Session old, IDictionary<string, object> ev, int pid, string projectDir = "")

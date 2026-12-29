@@ -323,16 +323,16 @@ static partial class Tests
         Check("config: no emoji", With("{\"finished\":{\"emoji\":\"\"}}").Emoji == "");
 
         foreach (string json in new[] { "", "null", "{", "[]", "{\"finished\":{},}x" })
-            Check("config: not JSON: " + json, IsDefault(With(json), "\n\n(plugin.json is not valid JSON)"));
+            Check("config: not JSON: " + json, IsDefault(With(json), "\n\n(claude-notifier-plugin.json is not valid JSON)"));
         string[] wrong = { "\"priority\":6", "\"priority\":0", "\"priority\":\"5\"", "\"words\":\"\"", "\"words\":\"a\\nb\"", "\"emoji\":\"a\\r\\nX: y\"", "\"send\":\"no\"", "\"markdown\":null", "\"colour\":1", "\"length\":19", "\"length\":3001", "\"length\":\"9\"" };
         foreach (string field in wrong)
             Check("config: wrong value: " + field, IsDefault(With("{\"finished\":{" + field + "}}"),
-                "\n\n(plugin.json: check finished, " + field.Split('"')[1] + ")"));
-        Check("config: unknown kind", IsDefault(With("{\"finish\":{}}"), "\n\n(plugin.json: check finish)"));
-        Check("config: a kind that is no object", IsDefault(With("{\"finished\":5}"), "\n\n(plugin.json: check finished)"));
+                "\n\n(claude-notifier-plugin.json: check finished, " + field.Split('"')[1] + ")"));
+        Check("config: unknown kind", IsDefault(With("{\"finish\":{}}"), "\n\n(claude-notifier-plugin.json: check finish)"));
+        Check("config: a kind that is no object", IsDefault(With("{\"finished\":5}"), "\n\n(claude-notifier-plugin.json: check finished)"));
     }
 
-    // plugin.json from an older version gets the settings it lacks; null: it is left alone.
+    // claude-notifier-plugin.json from an older version gets the settings it lacks; null: it is left alone.
     static void CompletedConfigTests()
     {
         Check("complete: nothing is missing", Format.Completed(Format.Defaults) == null);
@@ -369,12 +369,12 @@ static partial class Tests
         foreach (string topic in new[] { "\"https://ntfy.sh/abc\"", "12345", "null", "\"a b\"", "\"" + new string('a', 65) + "\"" })
         {
             string json = "{\"topic\":" + topic + "}";
-            Check("target: wrong topic: " + topic, TargetOf(json) == null && IsDefault(With(json), "\n\n(plugin.json: check topic)"));
+            Check("target: wrong topic: " + topic, TargetOf(json) == null && IsDefault(With(json), "\n\n(claude-notifier-plugin.json: check topic)"));
         }
         foreach (string server in new[] { "\"ntfy.example.com\"", "\"\"", "\"ftp://a\"", "\" https://a\"", "\"https://\"", "5", "null" })
         {
             string json = "{\"topic\":\"abc\",\"server\":" + server + "}";
-            Check("target: wrong server: " + server, TargetOf(json) == null && IsDefault(With(json), "\n\n(plugin.json: check server)"));
+            Check("target: wrong server: " + server, TargetOf(json) == null && IsDefault(With(json), "\n\n(claude-notifier-plugin.json: check server)"));
         }
         // Or the messages would go to ntfy.sh instead of the user's own server.
         foreach (string name in new[] { "sever", "Server" })

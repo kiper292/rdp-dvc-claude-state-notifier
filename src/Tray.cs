@@ -17,11 +17,12 @@ static class Status
     const int TooltipLength = 63;       // the most a tray icon takes
 
     // error: the sessions cannot be read, so nothing else that could be said counts.
-    // disabled: by the user, in the menu.
-    public static string Text(string name, bool connected, bool stuck, bool error = false, bool disabled = false)
+    // disabled: by the user. problem: with claude-notifier.json; what keeps messages back matters more.
+    public static string Text(string name, bool connected, bool stuck, bool error = false, bool disabled = false, string problem = null)
     {
         return (name == "" ? "Claude notifier" : name) + ": " +
-            (error ? "error, see error.log" : disabled ? "notifications disabled" : !connected ? "not connected" : stuck ? "phone service not reachable" : "connected");
+            (error ? "error, see error.log" : disabled ? problem ?? "notifications disabled" :
+            !connected ? "not connected" : stuck ? "phone service not reachable" : problem ?? "connected");
     }
 
     public static string Tooltip(string text) { return Names.Clean(text, TooltipLength); }
@@ -83,8 +84,7 @@ class Tray : ApplicationContext
     readonly ChannelThread channel;
     readonly Func<long> clock;
     readonly Tracker tracker;
-    readonly string textOff;            // this file is there while the text is not to be sent
-    readonly string disabledFile;       // and this one while nothing is to be sent
+    readonly Settings settings;
     IList<Row> rows = new Row[0];
     bool failed;                        // an unexpected error has been written down
     readonly Reading reading;
@@ -101,34 +101,31 @@ class Tray : ApplicationContext
     readonly NotifyIcon icon = new NotifyIcon();
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 500 };
 
-    public Tray(string name, Store store, Outbox outbox, ChannelThread channel, Func<long> clock)
+    public Tray(string name, Settings settings, Store store, Outbox outbox, ChannelThread channel, Func<long> clock)
     {
         this.name = name;
+        this.settings = settings;
         this.store = store;
         this.outbox = outbox;
         this.channel = channel;
         this.clock = clock;
         reading = new Reading(WriteDown);
-        textOff = Path.Combine(store.Dir, "text-off");
-        disabledFile = Path.Combine(store.Dir, "disabled");
-        tracker = new Tracker(outbox) { SendText = !IsThere(textOff), Enabled = !IsThere(disabledFile) };
+        tracker = new Tracker(outbox);
 
         menu.Items.Add(status);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(rowsEnd);
-        disable.Checked = !tracker.Enabled;
-        disable.CheckedChanged += (s, e) =>
+        // Click and not CheckedChanged, which a change of the file raises too.
+        disable.Click += (s, e) =>
         {
-            tracker.Enabled = !disable.Checked;
-            Keep(disabledFile, disable.Checked);
+            settings.SetDisabled(disable.Checked);
             Tick();                     // so that the icon follows at once
         };
         menu.Items.Add(disable);
-        sendText.Checked = tracker.SendText;
-        sendText.CheckedChanged += (s, e) =>
+        sendText.Click += (s, e) =>
         {
-            tracker.SendText = sendText.Checked;
-            Keep(textOff, !sendText.Checked);
+            settings.SetSendText(sendText.Checked);
+            Tick();
         };
         menu.Items.Add(sendText);
         menu.Items.Add("Send test message", null, (s, e) => this.outbox.Add("", "test", "", this.clock()));
@@ -147,18 +144,24 @@ class Tray : ApplicationContext
         timer.Start();
     }
 
-    // Reads the sessions, queues their alerts and brings the icon and the tooltip up to date.
+    // Reads the settings and the sessions, queues their alerts and brings the icon and the tooltip up to date.
     void Tick()
     {
+        settings.Refresh();
+        disable.Checked = settings.Disabled;
+        sendText.Checked = settings.SendText;
+        tracker.Enabled = !settings.Disabled;
+        tracker.SendText = settings.SendText;
+
         // A failed read tries again at the next tick.
         reading.Try(() => rows = tracker.Update(store.Load(), clock()), clock());
         // On its own, so that a failed read never leaves an old colour.
         try
         {
             bool connected = channel.Connected, stuck = outbox.Stuck(clock());
-            Colour colour = Status.Colour(connected, stuck, rows.Any(r => r.Waiting), reading.Failed, !tracker.Enabled);
+            Colour colour = Status.Colour(connected, stuck, rows.Any(r => r.Waiting), reading.Failed, settings.Disabled);
             icon.Icon = colour == Colour.Grey ? grey : colour == Colour.Yellow ? yellow : blue;
-            icon.Text = Status.Tooltip(Status.Text(name, connected, stuck, reading.Failed, !tracker.Enabled));
+            icon.Text = Status.Tooltip(Status.Text(name, connected, stuck, reading.Failed, settings.Disabled, settings.Problem));
         }
         // A mistake in this program. Left to Windows Forms it would bring up a dialog twice a second,
         // so the first one is written down and the program goes on.
@@ -177,7 +180,7 @@ class Tray : ApplicationContext
     // Brings the status line and the rows of the sessions up to date.
     void Fill()
     {
-        status.Text = Names.MenuText(Status.Text(name, channel.Connected, outbox.Stuck(clock()), reading.Failed, !tracker.Enabled));
+        status.Text = Names.MenuText(Status.Text(name, channel.Connected, outbox.Stuck(clock()), reading.Failed, settings.Disabled, settings.Problem));
 
         const int first = 2;        // after the status line and its separator
         while (menu.Items[first] != rowsEnd)
@@ -188,39 +191,9 @@ class Tray : ApplicationContext
         }
         int at = first;
         foreach (Row row in rows)
-            menu.Items.Insert(at++, new ToolStripMenuItem(Names.MenuText(row.Name)) { ShortcutKeyDisplayString = row.Text });
-        if (rows.Count == 0) menu.Items.Insert(at, new ToolStripMenuItem("no sessions") { Enabled = false });
+            menu.Items.Insert(at++, new ToolStripMenuItem(Names.MenuText(row.Name)) { ShortcutKeyDisplayString = Names.Capital(row.Text) });
+        if (rows.Count == 0) menu.Items.Insert(at, new ToolStripMenuItem("No sessions") { Enabled = false });
         menu.PerformLayout();
-    }
-
-    // True also if it cannot be told: better nothing sent than something the user has turned off.
-    static bool IsThere(string path)
-    {
-        try
-        {
-            File.GetAttributes(path);
-            return true;
-        }
-        catch (FileNotFoundException) { return false; }
-        catch (DirectoryNotFoundException) { return false; }
-        catch (IOException) { return true; }
-        catch (UnauthorizedAccessException) { return true; }
-    }
-
-    // If it cannot be kept, the choice lasts for this run.
-    void Keep(string path, bool there)
-    {
-        try
-        {
-            if (!there) File.Delete(path);
-            else
-            {
-                Directory.CreateDirectory(store.Dir);
-                File.WriteAllBytes(path, new byte[0]);
-            }
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
     }
 
     // The right button opens the menu by itself. NotifyIcon's own way of showing it also closes it on

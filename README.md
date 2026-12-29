@@ -69,7 +69,7 @@ The compiler is part of Windows. The result is `bin\claude-notifier.exe` for the
 1. Copy `bin\claude-notifier-plugin.exe` to a permanent folder that you can write to. It needs no other file.
 2. In that folder, run `.\claude-notifier-plugin.exe register <topic>`. Your phone should show `notifier installed`.
    To use your own ntfy server, add its address: `.\claude-notifier-plugin.exe register <topic> https://ntfy.example.com`
-   Both are written into `plugin.json`, next to `claude-notifier-plugin.exe`.
+   Both are written into `claude-notifier-plugin.json`, next to `claude-notifier-plugin.exe`.
 3. Close all mstsc windows and connect again. Do not start mstsc as administrator: it would not find the
    plugin.
 
@@ -108,7 +108,7 @@ The compiler is part of Windows. The result is `bin\claude-notifier.exe` for the
 To get nothing on the phone for a while, tick `Disable notifications` in the tray menu. The icon turns grey, and
 it stays so after a restart until you untick it. What Claude reports meanwhile is not sent later.
 `Send test message` still works. The connection stays open, and `signal lost` and `signal back` still arrive,
-because they come from the main PC: turn them off with `lost` and `back` in `plugin.json`.
+because they come from the main PC: turn them off with `lost` and `back` in `claude-notifier-plugin.json`.
 
 ### Name
 
@@ -118,8 +118,28 @@ on the remote PC and restart the tray program.
 
 ### Settings
 
-They are in `plugin.json`, next to `claude-notifier-plugin.exe` on the main PC: where the messages go, and a
-line for each kind of message:
+On the remote PC, `claude-notifier.json` next to `claude-notifier.exe` holds the two ticks of the tray menu:
+
+```json
+{
+  "disableNotifications": false,
+  "sendText": true
+}
+```
+
+| Setting | Meaning |
+|---|---|
+| `disableNotifications` | `true` sends nothing but test messages, see [Pause](#pause) |
+| `sendText` | `false` leaves Claude's text out of the messages |
+
+A tick in the menu writes the file, and a change in the file counts within a second. The tray program creates
+the file when it starts, so its folder must be one that you can write to. If it cannot write the file, the menu says so, and the ticks last
+only until you exit. If something in the file is wrong, the
+last valid values are used, and the menu says `check claude-notifier.json`. If the tray program starts with
+such a file, it sends nothing until you correct it or untick `Disable notifications`.
+
+The other settings are in `claude-notifier-plugin.json`, next to `claude-notifier-plugin.exe` on the main PC: where
+the messages go, and a line for each kind of message:
 
 ```json
 "server":     "https://ntfy.sh",
@@ -155,14 +175,17 @@ brings. Your own values stay. A file with a mistake is left as it is.
 ### Update or move
 
 - **Main PC:** close all mstsc windows and wait until `claude-notifier-plugin.exe` is gone from Task Manager, a
-  little over a minute. Until then Windows locks the file. Then replace it; `plugin.json` can stay. If you move it, take
-  `plugin.json` along and run `.\claude-notifier-plugin.exe register` in the new folder.
+  little over a minute. Until then Windows locks the file. Then replace it; `claude-notifier-plugin.json` can stay.
+  If you move it, take `claude-notifier-plugin.json` along and run `.\claude-notifier-plugin.exe register` in the new folder.
+- **From 1.2.1 or older:** the settings file was called `plugin.json` then. Rename it to
+  `claude-notifier-plugin.json` before you connect again. On the remote PC, set the two ticks in the tray menu again.
 - **From 1.2.0 or older:** the program was called `plugin.exe` then. Put `claude-notifier-plugin.exe` next to
-  `plugin.json`, run `.\claude-notifier-plugin.exe register` once, and delete `plugin.exe`.
-- **From 1.1.0 or older:** the topic was not in `plugin.json` then. Add it to the command above:
+  `claude-notifier-plugin.json`, run `.\claude-notifier-plugin.exe register` once, and delete `plugin.exe`.
+- **From 1.1.0 or older:** the topic was not in the settings file then. Add it to the command above:
   `.\claude-notifier-plugin.exe register <topic>`, with the address if you use your own server.
 - **Remote PC:** choose `Exit` in the tray menu before you build, because Windows locks a running program.
-  If you move the folder, update the path in the hooks and in the shortcut.
+  If you move the folder, take `claude-notifier.json` along, and update the path in the hooks and in
+  the shortcut.
 
 ## Uninstall
 
@@ -178,7 +201,7 @@ brings. Your own values stay. A file with a mistake is left as it is.
 1. Close all mstsc windows and wait until `claude-notifier-plugin.exe` is gone from Task Manager, a little over
    a minute.
 2. Run `.\claude-notifier-plugin.exe unregister`. This removes everything it wrote to the registry.
-3. Delete `claude-notifier-plugin.exe` and `plugin.json`, which holds your topic.
+3. Delete `claude-notifier-plugin.exe` and `claude-notifier-plugin.json`, which holds your topic.
 
 ## Good to know
 
@@ -193,9 +216,9 @@ brings. Your own values stay. A file with a mistake is left as it is.
 ## Privacy
 
 - ntfy.sh is a public service. Use a topic nobody can guess, or your own server.
-- `plugin.json` holds the topic. Take it out before you show the file to anyone.
+- `claude-notifier-plugin.json` holds the topic. Take it out before you show the file to anyone.
 - Each message holds the connection's name, a folder name and up to 1000 characters of Claude's own text
-  (`length` in `plugin.json`),
+  (`length` in `claude-notifier-plugin.json`),
   which can include code or file names. Untick `Send Claude's text` in the tray menu to leave the text out,
   and use `name.txt` to hide a real server name.
 - Pictures in Claude's text become links, so that the phone does not load anything by itself.

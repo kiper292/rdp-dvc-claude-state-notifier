@@ -90,6 +90,9 @@ static class Names
 
     // A single & in a menu only underlines the next letter.
     public static string MenuText(string text) { return text.Replace("&", "&&"); }
+
+    // With a capital letter at the start.
+    public static string Capital(string text) { return text == "" ? "" : char.ToUpperInvariant(text[0]) + text.Substring(1); }
 }
 
 class Identity
@@ -190,8 +193,8 @@ class Tracker
         get { return enabled; }
         set
         {
+            if (enabled && !value) outbox.Clear();      // only once: a test message comes through
             enabled = value;
-            if (!enabled) outbox.Clear();
         }
     }
 

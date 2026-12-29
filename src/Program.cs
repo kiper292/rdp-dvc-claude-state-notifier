@@ -40,7 +40,8 @@ static class Program
             var outbox = new Outbox();
             var channel = new ChannelThread(new Protocol(identity.SenderId, identity.Name, outbox), clock);
             channel.Start();
-            using (var tray = new Tray(identity.Name, new Store(dir), outbox, channel, clock)) Application.Run(tray);
+            var settings = new Settings(Path.Combine(Application.StartupPath, Settings.FileName));
+            using (var tray = new Tray(identity.Name, settings, new Store(dir), outbox, channel, clock)) Application.Run(tray);
             channel.Stop();
         }
     }

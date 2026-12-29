@@ -105,7 +105,7 @@ static class Live
 
     static readonly string Exe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "claude-notifier-plugin.exe");
     static readonly BlockingCollection<string> posts = new BlockingCollection<string>();    // "path title: text"
-    static readonly string FormatFile = Path.Combine(Path.GetDirectoryName(Exe), "plugin.json");
+    static readonly string FormatFile = Path.Combine(Path.GetDirectoryName(Exe), "claude-notifier-plugin.json");
     static volatile string tags, markdown, priority;                    // headers of the last post
     static volatile int status = 200;
     static volatile int hold;                   // how long ntfy sits on a post before answering, in ms
@@ -124,12 +124,12 @@ static class Live
             Console.WriteLine("FAIL the plugin is already registered for this user; nothing was touched");
             return 1;
         }
-        string format = File.Exists(FormatFile) ? File.ReadAllText(FormatFile) : null;     // of the user
-        File.Delete(FormatFile);
         DateTime start = DateTime.Now.AddSeconds(-1);
         HttpListener http = new HttpListener();
         http.Prefixes.Add(Server + "/");
-        http.Start();
+        http.Start();                           // may fail, so before the user's file is touched
+        string format = File.Exists(FormatFile) ? File.ReadAllText(FormatFile) : null;     // of the user
+        File.Delete(FormatFile);
         new Thread(() => Serve(http)) { IsBackground = true }.Start();
         try
         {
@@ -190,7 +190,7 @@ static class Live
         Check("2 it runs in its own process", servers.Count == 1, servers.Count + " processes");
 
         written = File.ReadAllText(FormatFile);
-        Check("2 it adds missing settings to plugin.json", written == format.Replace("needs permission", "asks"), written);
+        Check("2 it adds missing settings to claude-notifier-plugin.json", written == format.Replace("needs permission", "asks"), written);
         File.Delete(FormatFile);                // the plugin knows the topic since its start
 
         FakeMstsc mstsc = new FakeMstsc();
@@ -227,7 +227,7 @@ static class Live
         Send(channel, "alert\tformat\tqt5\tfinished\tDone");
         post = NextPost(5);
         written = NextWrite(mstsc, 5);
-        Check("4 a change in plugin.json is used from the next post",
+        Check("4 a change in claude-notifier-plugin.json is used from the next post",
             post == "/test office / qt5: is done\nDone" && priority == "5" && written == "ack\tformat", post + ", " + priority);
         File.WriteAllText(FormatFile, "{\"finished\":{\"send\":false}}");
         Send(channel, "alert\toff\tqt5\tfinished\tDone");
@@ -241,7 +241,7 @@ static class Live
         Send(channel, "alert\tlong\tqt5\tfinished\t" + words.Substring(0, 1700));
         post = NextPost(5);
         written = NextWrite(mstsc, 5);
-        Check("4 a long text is cut where plugin.json says",
+        Check("4 a long text is cut where claude-notifier-plugin.json says",
             post.Length > 1500 && post.EndsWith("\u043e\u2026") && written == "ack\tlong", post.Length + " characters, " + written);
         File.Delete(FormatFile);
 
@@ -322,7 +322,7 @@ static class Live
         code = Run("unregister");
         Check("9 unregister removes the registry keys", code == 0 && !Keys.Any(Exists),
             "exit " + code + ", left: " + string.Join(", ", Keys.Where(Exists)));
-        Check("9 unregister leaves plugin.json", File.Exists(FormatFile) && File.ReadAllText(FormatFile) == before, "changed or gone");
+        Check("9 unregister leaves claude-notifier-plugin.json", File.Exists(FormatFile) && File.ReadAllText(FormatFile) == before, "changed or gone");
     }
 
     static void SetTopic(string topic)

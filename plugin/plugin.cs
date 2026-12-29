@@ -2,7 +2,7 @@
 // mstsc starts claude-notifier-plugin.exe through COM when it connects. By hand:
 //   claude-notifier-plugin.exe register [<topic> [server]]
 //   claude-notifier-plugin.exe unregister
-// The topic, the server and how the messages look are in plugin.json, next to claude-notifier-plugin.exe.
+// The topic, the server and how the messages look are in claude-notifier-plugin.json, next to the program.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -206,7 +206,8 @@ namespace NotifierPlugin
         public string Server, Topic;
     }
 
-    // What plugin.json says, over the defaults: where the messages go, and how each kind of them looks.
+    // What claude-notifier-plugin.json says, over the defaults: where the messages go, and how each kind of
+    // them looks.
     public class Format
     {
         class Kind
@@ -216,7 +217,7 @@ namespace NotifierPlugin
             public int Priority, Length;
         }
 
-        // Also what a new plugin.json holds.
+        // Also what a new claude-notifier-plugin.json holds.
         public static readonly string Defaults = @"{
   'server':     'https://ntfy.sh',
   'topic':      '',
@@ -234,9 +235,9 @@ namespace NotifierPlugin
 
         readonly Dictionary<string, Kind> kinds = new Dictionary<string, Kind>();
         string server, topic;                   // null if wrong; the topic is empty until it is set
-        string problem;                         // the first thing wrong with plugin.json
+        string problem;                         // the first thing wrong with claude-notifier-plugin.json
 
-        // json is null if there is no plugin.json.
+        // json is null if there is no claude-notifier-plugin.json.
         public Format(string json)
         {
             foreach (KeyValuePair<string, object> entry in Parse(Defaults))
@@ -248,7 +249,7 @@ namespace NotifierPlugin
         public static Format Read(string path)
         {
             try { return new Format(File.Exists(path) ? File.ReadAllText(path) : null); }
-            catch (Exception) { return new Format(null) { problem = "plugin.json cannot be read" }; }
+            catch (Exception) { return new Format(null) { problem = "claude-notifier-plugin.json cannot be read" }; }
         }
 
         // Null if there is no topic, or if one of the two is wrong: a topic must not go to another server.
@@ -257,7 +258,7 @@ namespace NotifierPlugin
             get { return string.IsNullOrEmpty(topic) || server == null ? null : new Target { Server = server, Topic = topic }; }
         }
 
-        // Null if nothing is wrong with plugin.json.
+        // Null if nothing is wrong with claude-notifier-plugin.json.
         public string Problem { get { return problem; } }
 
         public static bool IsTopic(string s) { return s != null && Regex.IsMatch(s, @"^[-_A-Za-z0-9]{1,64}\z"); }
@@ -302,7 +303,7 @@ namespace NotifierPlugin
             catch (Exception) { }
             if (root == null)
             {
-                problem = "plugin.json is not valid JSON";
+                problem = "claude-notifier-plugin.json is not valid JSON";
                 return;
             }
             foreach (KeyValuePair<string, object> entry in root)
@@ -330,8 +331,8 @@ namespace NotifierPlugin
                 !(e.Value is Dictionary<string, object>))) server = null;
         }
 
-        // The text of a plugin.json with the settings it lacks, such as those of a newer version. Null if
-        // it lacks none, or has a mistake: the user is to correct that, not to lose it.
+        // The text of a claude-notifier-plugin.json with the settings it lacks, such as those of a newer
+        // version. Null if it lacks none, or has a mistake: the user is to correct that, not to lose it.
         public static string Completed(string json)
         {
             var format = new Format(json);
@@ -340,8 +341,8 @@ namespace NotifierPlugin
             return all.All(k => has.ContainsKey(k.Key) && Count(has[k.Key]) == Count(k.Value)) ? null : format.Text();
         }
 
-        // The text of plugin.json with this topic and server. Without a json there is no file yet, and
-        // without one of the two the one in the file stays. Null if the file has a mistake.
+        // The text of claude-notifier-plugin.json with this topic and server. Without a json there is no file
+        // yet, and without one of the two the one in the file stays. Null if the file has a mistake.
         public static string Registered(string json, string topic, string server)
         {
             var format = new Format(json);
@@ -376,7 +377,7 @@ namespace NotifierPlugin
 
         void Wrong(string where)
         {
-            if (problem == null) problem = "plugin.json: check " + where;
+            if (problem == null) problem = "claude-notifier-plugin.json: check " + where;
         }
 
         // At most max characters and 3500 bytes, which leaves room below ntfy's 4096. A cut is marked, and
@@ -785,7 +786,8 @@ namespace NotifierPlugin
             }
         }
 
-        // What is not given, null, is taken from plugin.json. Nothing is changed unless all is well.
+        // What is not given, null, is taken from claude-notifier-plugin.json. Nothing is changed unless all is
+        // well.
         static int Register(string topic, string server)
         {
             if (topic != null && !Format.IsTopic(topic))
@@ -808,7 +810,7 @@ namespace NotifierPlugin
             Target target = new Format(json).Target;
             if (target == null)
             {
-                Show("There is no topic in plugin.json. Use: claude-notifier-plugin.exe register <topic>");
+                Show("There is no topic in claude-notifier-plugin.json. Use: claude-notifier-plugin.exe register <topic>");
                 return 1;
             }
             File.WriteAllText(FormatFile, json.Replace("\n", "\r\n"));
@@ -834,7 +836,7 @@ namespace NotifierPlugin
         // Next to claude-notifier-plugin.exe, so that it can be found.
         static string FormatFile
         {
-            get { return Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "plugin.json"); }
+            get { return Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "claude-notifier-plugin.json"); }
         }
 
         // Something to edit, with every setting there is.
