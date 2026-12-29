@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -16,6 +17,7 @@ static partial class Tests
         DisabledTests();
         RowTests();
         ColourTests();
+        IconTests();
         ReadingTests();
     }
 
@@ -225,6 +227,27 @@ static partial class Tests
                     ok &= Status.Colour(connected, stuck, waiting) == expected;
                 }
         Check("status: grey if messages do not get through, else yellow if waiting, else blue", ok);
+    }
+
+    // The top of the bubble is what tells the states apart.
+    static void IconTests()
+    {
+        var bubbles = new Dictionary<Colour, Color>
+        {
+            { Colour.Grey, Color.FromArgb(0x80, 0x80, 0x80) },
+            { Colour.Blue, Color.FromArgb(0x1E, 0x6F, 0xFF) },
+            { Colour.Yellow, Color.FromArgb(0xFF, 0xC8, 0x00) },
+        };
+        foreach (var bubble in bubbles)
+        {
+            bool ok = true;
+            foreach (int size in new[] { 16, 20, 24, 32, 40, 48 })
+                using (Icon icon = Tray.Picture(bubble.Key, new Size(size, size)))
+                using (Bitmap bitmap = icon.ToBitmap())
+                    ok &= bitmap.Width == size && bitmap.Height == size
+                        && bitmap.GetPixel(size / 2, 0) == bubble.Value && bitmap.GetPixel(0, 0).A == 0;
+            Check("icon: " + bubble.Key + " at every size of the tray", ok);
+        }
     }
 
     static void ReadingTests()

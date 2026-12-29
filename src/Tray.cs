@@ -2,14 +2,12 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-// Of the tray icon.
+// Of the tray icon: of its bubble, and if grey of all of it.
 enum Colour { Grey, Blue, Yellow }
 
 static class Status
@@ -75,9 +73,6 @@ class Reading
 
 class Tray : ApplicationContext
 {
-    [DllImport("user32.dll")]
-    static extern bool DestroyIcon(IntPtr icon);
-
     readonly string name;
     readonly Store store;
     readonly Outbox outbox;
@@ -89,9 +84,9 @@ class Tray : ApplicationContext
     bool failed;                        // an unexpected error has been written down
     readonly Reading reading;
 
-    readonly Icon grey = Dot(Color.FromArgb(0x80, 0x80, 0x80));
-    readonly Icon blue = Dot(Color.FromArgb(0x1E, 0x6F, 0xFF));
-    readonly Icon yellow = Dot(Color.FromArgb(0xFF, 0xC8, 0x00));
+    readonly Icon grey = Picture(Colour.Grey, SystemInformation.SmallIconSize);
+    readonly Icon blue = Picture(Colour.Blue, SystemInformation.SmallIconSize);
+    readonly Icon yellow = Picture(Colour.Yellow, SystemInformation.SmallIconSize);
 
     readonly ContextMenuStrip menu = new ContextMenuStrip();
     readonly ToolStripMenuItem status = new ToolStripMenuItem { Enabled = false };
@@ -205,19 +200,11 @@ class Tray : ApplicationContext
             .Invoke(icon, null);
     }
 
-    static Icon Dot(Color color)
+    // build.ps1 puts the files of icons\ into the program under these names.
+    public static Icon Picture(Colour colour, Size size)
     {
-        Size size = SystemInformation.SmallIconSize;
-        using (var bitmap = new Bitmap(size.Width, size.Height))
-        {
-            using (Graphics g = Graphics.FromImage(bitmap))
-            using (var brush = new SolidBrush(color))
-            {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.FillEllipse(brush, 1, 1, size.Width - 2, size.Height - 2);
-            }
-            return Icon.FromHandle(bitmap.GetHicon());      // to be destroyed by us
-        }
+        using (Stream file = typeof(Tray).Assembly.GetManifestResourceStream(colour.ToString().ToLowerInvariant() + ".ico"))
+            return new Icon(file, size);
     }
 
     protected override void Dispose(bool disposing)
@@ -225,14 +212,10 @@ class Tray : ApplicationContext
         if (disposing)
         {
             timer.Dispose();
-            icon.Visible = false;       // or the dot stays in the tray until the mouse passes over it
+            icon.Visible = false;       // or it stays in the tray until the mouse passes over it
             icon.Dispose();
             menu.Dispose();
-            foreach (Icon dot in new[] { grey, blue, yellow })
-            {
-                DestroyIcon(dot.Handle);
-                dot.Dispose();
-            }
+            foreach (Icon picture in new[] { grey, blue, yellow }) picture.Dispose();
         }
         base.Dispose(disposing);
     }

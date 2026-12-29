@@ -24,11 +24,13 @@ claude-notifier.exe  ->  RDP channel  ->  claude-notifier-plugin.exe  ->  ntfy  
 
 Nothing has to be installed on either PC, and no admin rights are needed.
 
-| Tray icon | Meaning |
+The tray icon is the Claude Code creature with a message bubble. Its colour tells the state:
+
+| Colour | Meaning |
 |---|---|
-| grey | messages are not getting through: no channel, one has waited over 30 seconds, or one was lost. After a lost one, the next message that gets through turns it blue again. Also if the sessions cannot be read, or if you have disabled the notifications: the menu then says so |
-| blue | connected |
-| yellow | connected, and a session is waiting for you |
+| all grey | messages are not getting through: no channel, one has waited over 30 seconds, or one was lost. After a lost one, the next message that gets through turns it blue again. Also if the sessions cannot be read, or if you have disabled the notifications: the menu then says so |
+| blue bubble | connected |
+| yellow bubble | connected, and a session is waiting for you |
 
 Click the icon to see every Claude Code session and its state, to send a test message, or to exit.
 
@@ -75,7 +77,7 @@ The compiler is part of Windows. The result is `bin\claude-notifier.exe` for the
 
 ### 4. Remote PC
 
-1. In the RDP session, start `bin\claude-notifier.exe`. The icon should turn blue within a few seconds.
+1. In the RDP session, start `bin\claude-notifier.exe`. The icon's bubble should turn blue within a few seconds.
    Windows may hide it behind the `^` arrow; drag it out to keep it visible.
 2. Click the icon and choose `Send test message`. It should arrive on your phone.
 3. To start it at every logon, press Win+R, open `shell:startup` and put a shortcut to
