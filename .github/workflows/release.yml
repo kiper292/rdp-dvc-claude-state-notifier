@@ -17,6 +17,14 @@ jobs:
         shell: powershell
         run: powershell -ExecutionPolicy Bypass -File build.ps1
 
+      - name: Check the version
+        shell: powershell
+        run: |
+          foreach ($name in 'claude-notifier.exe', 'claude-notifier-plugin.exe') {
+            $version = (Get-Item "bin\$name").VersionInfo.FileVersion
+            if ("v$version" -cne $env:GITHUB_REF_NAME) { throw "$name has version $version, but the tag is $env:GITHUB_REF_NAME. Correct src\Version.cs." }
+          }
+
       - name: Run tests
         shell: powershell
         run: .\bin\tests.exe

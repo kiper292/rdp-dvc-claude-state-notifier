@@ -185,7 +185,10 @@ brings. Your own values stay. A file with a mistake is left as it is.
 
 ### Update or move
 
-- **Main PC:** close all mstsc windows and wait until `claude-notifier-plugin.exe` is gone from Task Manager, a
+To see which version a program is, right-click its file and choose `Properties`, `Details`. Programs up to 1.2.3 show
+0.0.0.0 there.
+
+- **Main PC:** close all mstsc windows and wait until `claude-notifier-plugin.exe` is gone from the `Details` tab of Task Manager, a
   little over a minute. Until then Windows locks the file. Then replace it; `claude-notifier-plugin.json` can stay.
   If you move it, take `claude-notifier-plugin.json` along and run `.\claude-notifier-plugin.exe register` in the new folder.
 - **From 1.2.3 or older:** replace the program on both PCs. An older `claude-notifier-plugin.exe` still works, but cuts
@@ -211,7 +214,7 @@ brings. Your own values stay. A file with a mistake is left as it is.
 
 **Main PC**
 
-1. Close all mstsc windows and wait until `claude-notifier-plugin.exe` is gone from Task Manager, a little over
+1. Close all mstsc windows and wait until `claude-notifier-plugin.exe` is gone from the `Details` tab of Task Manager, a little over
    a minute.
 2. Run `.\claude-notifier-plugin.exe unregister`. This removes everything it wrote to the registry.
 3. Delete `claude-notifier-plugin.exe` and `claude-notifier-plugin.json`, which holds your topic.
@@ -273,6 +276,11 @@ bin\live.exe
 `live.exe` plays mstsc and ntfy against the real `claude-notifier-plugin.exe` and takes about a minute and a half.
 It registers the plugin for your user and removes it again. It refuses to run where the plugin is already
 registered.
+
+## Release
+
+Set the version in `src\Version.cs`, commit, and push the tag `v` with the same version, such as `v1.2.4`. GitHub builds
+the release, and stops if the two differ.
 
 ## License
 

@@ -18,6 +18,8 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: AssemblyTitle("Claude notifier plugin for mstsc")]
+
 namespace NotifierPlugin
 {
     // The COM interfaces of the RDP client, from tsvirtualchannels.h.
