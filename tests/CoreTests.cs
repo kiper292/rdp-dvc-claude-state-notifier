@@ -12,6 +12,7 @@ static partial class Tests
         StoreTests();
         ReasonTests();
         ProjectTests();
+        SessionNameTests();
         TextTests();
         PermissionTextTests();
         LostPromptTests();
@@ -300,6 +301,45 @@ static partial class Tests
         const string Sub = "{'hook_event_name':'UserPromptSubmit','cwd':'C:\\\\p\\\\qt5\\\\sub'}";
         Check("project: the project folder, not cwd", Rules.Apply(null, Parse(Sub), 7, @"C:\p\qt5").Project == @"C:\p\qt5");
         Check("project: without it, the first cwd", Run(Root, Sub).Project == @"C:\p\qt5");
+    }
+
+    // The event with the name that the user gave the session.
+    static string Titled(string name, string title)
+    {
+        return "{'hook_event_name':'" + name + "','session_title':'" + title + "'}";
+    }
+
+    static void SessionNameTests()
+    {
+        Check("name: from the start", Run(Titled("SessionStart", "GS-5258 issue")).Name == "GS-5258 issue");
+        Check("name: from a prompt", Run(Prompt, Titled("UserPromptSubmit", "a")).Name == "a");
+        Check("name: a new one replaces it", Run(Titled("SessionStart", "a"), Titled("UserPromptSubmit", "b")).Name == "b");
+        Check("name: other events keep it", Run(Titled("SessionStart", "a"), Ask, Permission, Stop("")).Name == "a");
+        foreach (string other in new[] { "Interrupt", "StopFailure", "PostToolUse", "PostToolUseFailure", "PermissionRequest" })
+            Check("name: kept by " + other, Run(Titled("SessionStart", "a"), "{'hook_event_name':'" + other + "'}").Name == "a");
+        Check("name: other events do not set it", Run(Prompt, Titled("PostToolUse", "a")).Name == "");
+        Check("name: a prompt without one clears it", Run(Titled("SessionStart", "a"), Prompt).Name == "");
+        Check("name: a start without one clears it",
+            Run(Titled("SessionStart", "a"), "{'hook_event_name':'SessionStart','source':'resume'}").Name == "");
+        Check("name: one line", Run(Titled("SessionStart", "a\\tb\\nc")).Name == "a b c");
+        Check("name: only spaces is none", Run(Titled("SessionStart", "  ")).Name == "");
+        Check("name: at most 100 characters", Run(Titled("SessionStart", new string('n', 120))).Name == new string('n', 100));
+
+        string dir = NewDir();
+        try
+        {
+            const string Name = "\u0440\u0430\u0431\u043e\u0442\u0430";
+            var store = new Store(dir, pid => true);
+            store.HandleEvent(Event("s1", "UserPromptSubmit", ",'session_title':'" + Name + "'"), 1);
+            store.HandleEvent(Event("s1", "PostToolUse", ""), 1);
+            Check("name: survives between hook calls", store.Load().Single().Name == Name);
+
+            string file = Path.Combine(dir, "s1.txt");
+            File.WriteAllText(file, string.Join("\n", File.ReadAllText(file).Split('\n').Take(11)));
+            Session old = store.Load().SingleOrDefault();
+            Check("name: none in a file of an older version", old != null && old.Name == "");
+        }
+        finally { Directory.Delete(dir, true); }
     }
 
     static void Said(string name, string expected, params string[] events)

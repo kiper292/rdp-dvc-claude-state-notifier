@@ -19,6 +19,7 @@ class Session
     public bool Question;      // waiting on a question or plan, not on a permission prompt
     public int Pid;            // Claude's process, 0 if unknown
     public string Project = "";  // the folder Claude was started in
+    public string Name = "";   // that the user gave the session, "" without one
     public State Alert;        // the last event the user must hear about, and when it came
     public long AlertAt;
     public string Reason = "";   // of that event: finished, question, plan, permission, input or error
@@ -48,8 +49,13 @@ static class Rules
         string reason = old == null ? "" : old.Reason;
         string text = old == null ? "" : old.Text;
         string request = old == null ? "" : old.Request;
+        string name = old == null ? "" : old.Name;
 
-        switch (Text(ev, "hook_event_name"))
+        string happened = Text(ev, "hook_event_name");
+        // Only these two carry the name, and without the field the session has none.
+        if (happened == "SessionStart" || happened == "UserPromptSubmit")
+            name = Names.Clean(Text(ev, "session_title"), Names.LabelLength);
+        switch (happened)
         {
             case "SessionEnd":
                 return null;
@@ -128,6 +134,7 @@ static class Rules
             Request = request,
             // cwd moves with Claude's shell, so without the project folder the first one stays.
             Project = !string.IsNullOrEmpty(projectDir) ? projectDir : old != null && old.Project != "" ? old.Project : Text(ev, "cwd"),
+            Name = name,
             Started = old == null ? DateTime.UtcNow : old.Started
         };
     }
@@ -197,8 +204,8 @@ static class Rules
 }
 
 // One small text file per session: state, question flag, pid, start time, alert, alert time,
-// project folder, time limit, reason, text, noted permission request. A lock per session keeps
-// simultaneous hooks and the tray program out of each other's way.
+// project folder, time limit, reason, text, noted permission request, name. A lock per session
+// keeps simultaneous hooks and the tray program out of each other's way.
 class Store
 {
     static readonly Regex ValidId = new Regex("^[A-Za-z0-9-]{1,64}$");
@@ -278,6 +285,7 @@ class Store
                 Reason = lines[8],
                 Text = lines[9],
                 Request = lines[10],
+                Name = lines.Length > 11 ? lines[11] : "",      // older versions wrote none
                 Written = File.GetLastWriteTimeUtc(path)
             };
         }
@@ -287,7 +295,7 @@ class Store
     void Write(string path, Session s)
     {
         Directory.CreateDirectory(dir);
-        string text = string.Join("\n", s.State, s.Question ? "1" : "0", s.Pid, s.Started.Ticks, s.Alert, s.AlertAt, s.Project, s.DoneAfter, s.Reason, s.Text, s.Request);
+        string text = string.Join("\n", s.State, s.Question ? "1" : "0", s.Pid, s.Started.Ticks, s.Alert, s.AlertAt, s.Project, s.DoneAfter, s.Reason, s.Text, s.Request, s.Name);
         Retry(() => File.WriteAllText(path, text, new UTF8Encoding(false)));
     }
 

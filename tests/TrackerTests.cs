@@ -16,6 +16,7 @@ static partial class Tests
         TrackerAlertTests();
         DisabledTests();
         RowTests();
+        LabelTests();
         ColourTests();
         IconTests();
         ReadingTests();
@@ -85,15 +86,15 @@ static partial class Tests
         Check("project name: forward slashes and one at the end", Names.Project("C:/trunk/qt5/") == "qt5");
         Check("project name: a drive", Names.Project(@"C:\") == "C:");
         Check("project name: empty", Names.Project("") == "unknown");
-        Check("project name: one line, at most 40 characters",
-            Names.Project(@"C:\a" + "\t" + new string('b', 60)) == "a " + new string('b', 38));
+        Check("project name: one line, at most 100 characters",
+            Names.Project(@"C:\a" + "\t" + new string('b', 120)) == "a " + new string('b', 98));
         Check("menu text: a single & is shown", Names.MenuText("R&D") == "R&&D");
     }
 
     // A session as the store would return it.
-    static Session Live(string id, string project, State state = State.Working, long alertAt = 0, string reason = "", string text = "")
+    static Session Live(string id, string project, State state = State.Working, long alertAt = 0, string reason = "", string text = "", string name = "")
     {
-        return new Session { Id = id, Project = project, State = state, AlertAt = alertAt, Reason = reason, Text = text };
+        return new Session { Id = id, Project = project, Name = name, State = state, AlertAt = alertAt, Reason = reason, Text = text };
     }
 
     class TrackerRig
@@ -195,8 +196,8 @@ static partial class Tests
         t = new TrackerRig();
         string folder = @"C:\" + new string('n', 50);
         t.Update(Live("a", folder), Live("b", folder));
-        Check("tracker: a long folder name is cut to 40", t.Rows[0].Name == new string('n', 40));
-        Check("tracker: the number survives the cut", t.Rows[1].Name == new string('n', 36) + " (2)");
+        Check("tracker: a long folder name is cut to 40 in the menu", t.Rows[0].Name == new string('n', 39) + "\u2026");
+        Check("tracker: the number survives the cut", t.Rows[1].Name == new string('n', 35) + "\u2026 (2)");
 
         t = new TrackerRig();
         t.Update(Live("a", "a", State.Idle), Live("b", "b", State.Working), Live("c", "c", State.Done, 0, "finished"),
@@ -214,6 +215,89 @@ static partial class Tests
             t.Update(Live("a", "qt5", reason == "finished" ? State.Done : State.Waiting, 0, reason));
             Check("tracker: same words as the plugin for " + reason, r.AllPosted == "server1 / qt5: " + t.Rows[0].Text);
         }
+    }
+
+    // A session with a name, as the store would return it.
+    static Session Named(string id, string project, string name, long alertAt = 0)
+    {
+        return Live(id, project, State.Waiting, alertAt, "question", "Which one?", name);
+    }
+
+    static void LabelTests()
+    {
+        const string Qt = @"C:\trunk_qt5", Issue = "GS-5258 issue";
+        var t = new TrackerRig();
+        t.Update();
+        Check("label: the message has the name", t.Update(Named("a", Qt, Issue, 1)) == Issue + "|question|Which one?");
+        Check("label: so has the menu", t.Names == Issue);
+        t.Tracker.SendText = false;
+        Check("label: also without Claude's text", t.Update(Named("a", Qt, Issue, 2)) == Issue + "|question|" && t.Names == Issue);
+
+        const string Long = "GS5351 LWD stage 5.2 time filters and merge export plan";
+        t = new TrackerRig();
+        t.Update();
+        Check("label: a long name is full in the message", t.Update(Named("a", Qt, Long, 1)) == Long + "|question|Which one?");
+        Check("label: and cut in the menu", t.Names == "GS5351 LWD stage 5.2 time filters and\u2026");
+
+        string longest = new string('n', 100);
+        t = new TrackerRig();
+        t.Update(Named("a", Qt, longest));
+        Check("label: the number survives the cut in the message",
+            t.Update(Named("a", Qt, longest), Named("b", Qt, longest, 1)) == new string('n', 96) + " (2)|question|Which one?");
+        Check("label: and the cut in the menu", t.Rows[1].Name == new string('n', 35) + "\u2026 (2)");
+
+        const string Start = "GS5351 LWD stage 5.2 time filters and";
+        t = new TrackerRig();
+        t.Update(Named("a", Qt, Start + " merge export plan"));
+        Check("label: names that are the same once cut are numbered in the message",
+            t.Update(Named("a", Qt, Start + " merge export plan"), Named("b", Qt, Start + " merge import plan", 1))
+                == Start + " merge import plan (2)|question|Which one?");
+        Check("label: and numbered in the menu", t.Rows[0].Name == Start + "\u2026" && t.Rows[1].Name == "GS5351 LWD stage 5.2 time filters\u2026 (2)");
+        t.Update(Named("b", Qt, Start + " merge import plan"), Named("c", Qt, Start + " merge other plan"));
+        Check("label: a named one keeps its number, a new one takes the free label", t.Rows[0].Name.EndsWith(" (2)") && t.Rows[1].Name == Start + "\u2026");
+
+        t = new TrackerRig();
+        t.Update(Named("a", Qt, Start + " merge export plan"), Named("b", Qt, Start + " merge import plan"),
+            Named("c", Qt, Start + " merge other plan"));
+        Check("label: also when all are new", t.Rows[0].Name == Start + "\u2026" && t.Rows[1].Name.EndsWith("\u2026 (2)")
+            && t.Rows[2].Name.EndsWith("\u2026 (3)"));
+
+        // The menu shows no (2) of the first, so only the full labels tell that it is taken.
+        Session numbered = Named("a", Qt, Long + " (2)");
+        t = new TrackerRig();
+        t.Update(numbered);
+        Check("label: a name that ends in a number, already known",
+            t.Update(numbered, Named("b", Qt, Long, 1)) == Long + " (3)|question|Which one?");
+        t = new TrackerRig();
+        t.Update();
+        Check("label: a name that ends in a number, both new", t.Update(numbered, Named("b", Qt, Long, 1)) == Long + " (3)|question|Which one?");
+
+        const string Branch = "GS-5258 fix feature/GS-5258-time-filters-and-merge";
+        t = new TrackerRig();
+        t.Update(Named("a", Qt, Branch));
+        Check("label: a long word is cut inside, not left out", t.Names == Branch.Substring(0, 39) + "\u2026");
+
+        t = new TrackerRig();
+        t.Update(Live("a", @"C:\qt5"), Named("b", Qt, "QT5"));
+        Check("label: a name like the folder of another session", t.Names == "qt5;QT5 (2)");
+
+        t = new TrackerRig();
+        Session a = Live("a", @"C:\qt5"), b = Live("b", @"C:\qt5"), c = Live("c", @"C:\qt5");
+        t.Update(a, b);
+        a.Name = "x";
+        t.Update(a, b, c);
+        Check("label: a new name frees the old label, the others keep theirs", t.Names == "x;qt5 (2);qt5");
+        a.Name = "";
+        t.Update(a, b);
+        Check("label: without its name the folder again", t.Names == "qt5;qt5 (2)");
+
+        var outbox = new Outbox();
+        var tracker = new Tracker(outbox);
+        tracker.Update(new Session[0], 0);
+        tracker.Update(new[] { Live("a", Qt, State.Waiting, 1, "permission", Names.Cut(new string('\u20ac', 3000), 3000), new string('\u20ac', 100)) }, 0);
+        string line = outbox.Due(0, true).Single();
+        Check("label: the longest one and the longest text fit into 4000 bytes",
+            line.Contains(new string('\u20ac', 100) + "\t") && Encoding.UTF8.GetByteCount(line) <= 4000);
     }
 
     static void ColourTests()

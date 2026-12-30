@@ -437,7 +437,8 @@ namespace NotifierPlugin
     public class Relay
     {
         const long LostAfter = 60000, RetryAfter = 15000, DropAfter = 600000;
-        const int NameLength = 40;
+        const int NameLength = 40;              // of the connection
+        const int ProjectLength = 100;          // the session's name or its folder
         internal const int TextLength = 3000;   // the Format cuts further
         const int IdLength = 64, MaxSenders = 32;
 
@@ -478,7 +479,7 @@ namespace NotifierPlugin
 
                 if (line == "beat") answer = "beat";
                 else if (f.Length == 5 && f[0] == "alert")
-                    answer = Take(link, f[1], Clean(f[2], NameLength), f[3], Clean(f[4], TextLength));
+                    answer = Take(link, f[1], Clean(f[2], ProjectLength), f[3], Clean(f[4], TextLength));
             }
             if (answer != null) link.Reply(answer);
         }

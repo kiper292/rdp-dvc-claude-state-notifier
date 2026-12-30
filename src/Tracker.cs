@@ -56,9 +56,9 @@ static class Names
 
     // At most max characters and 3500 bytes, which leaves room below ntfy's 4096. A cut is marked, and
     // made at the end of a word if one is near.
-    public static string Cut(string text, int max)
+    public static string Cut(string text, int max, int near = 30)
     {
-        const int Bytes = 3500, Near = 30;
+        const int Bytes = 3500;
         if (text.Length <= max && Encoding.UTF8.GetByteCount(text) <= Bytes) return text;
         int end = 0, bytes = 3;                 // of the mark
         while (end < text.Length)
@@ -69,7 +69,7 @@ static class Names
             end += step;
         }
         if (end < text.Length && !char.IsWhiteSpace(text[end]))
-            for (int i = end - 1; i > 0 && i >= end - Near; i--)
+            for (int i = end - 1; i > 0 && i >= end - near; i--)
                 if (char.IsWhiteSpace(text[i]))
                 {
                     end = i;
@@ -78,13 +78,14 @@ static class Names
         return text.Substring(0, end).TrimEnd() + "\u2026";
     }
 
-    public const int ProjectLength = 40;
+    public const int LabelLength = 100;     // of a session on the phone, as the plugin cuts it
+    public const int MenuLength = 40;       // of a session in the menu
 
     // The last part of the folder's path.
     public static string Project(string path)
     {
         string folder = (path ?? "").TrimEnd('\\', '/');
-        string last = Clean(folder.Substring(folder.LastIndexOfAny(new[] { '\\', '/' }) + 1), ProjectLength);
+        string last = Clean(folder.Substring(folder.LastIndexOfAny(new[] { '\\', '/' }) + 1), LabelLength);
         return last == "" ? "unknown" : last;
     }
 
@@ -157,6 +158,13 @@ class Row
     public bool Waiting;
 }
 
+// What a session is called: by its name, or else by its folder.
+class Label
+{
+    public string Source;       // what it was made from
+    public string Full, Menu;   // for the phone, and cut for the menu
+}
+
 // Turns the live sessions into menu rows and queues a message for each new alert.
 // Used by one thread only.
 class Tracker
@@ -174,7 +182,7 @@ class Tracker
     readonly Outbox outbox;
     // The last alert of every session ever seen: one that is missed once does not alert again.
     readonly Dictionary<string, long> alerted = new Dictionary<string, long>();
-    Dictionary<string, string> names = new Dictionary<string, string>();     // of the live sessions
+    Dictionary<string, Label> labels = new Dictionary<string, Label>();      // of the live sessions
     bool started;       // what is there at the first update is old news
     bool enabled = true;
 
@@ -200,43 +208,51 @@ class Tracker
 
     public IList<Row> Update(IList<Session> live, long now)
     {
-        // A session keeps its name while it lives, so those that have one go first.
-        var kept = new Dictionary<string, string>();
+        // A session keeps its label until its name, or without one its folder, changes, so those that have one go first.
+        var kept = new Dictionary<string, Label>();
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var usedInMenu = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (Session s in live)
         {
-            string name;
-            if (!names.TryGetValue(s.Id, out name)) continue;
-            kept[s.Id] = name;
-            used.Add(name);
+            Label label;
+            if (!labels.TryGetValue(s.Id, out label) || label.Source != Source(s)) continue;
+            kept[s.Id] = label;
+            used.Add(label.Full);
+            usedInMenu.Add(label.Menu);
         }
-        names = kept;
+        labels = kept;
 
         var rows = new List<Row>();
         foreach (Session s in live)
         {
-            string name;
-            if (!names.TryGetValue(s.Id, out name)) names[s.Id] = name = Free(Names.Project(s.Project), used);
-            rows.Add(new Row { Name = name, Text = Describe(s), Waiting = s.State == State.Waiting });
+            Label label;
+            if (!labels.TryGetValue(s.Id, out label)) labels[s.Id] = label = Free(Source(s), used, usedInMenu);
+            rows.Add(new Row { Name = label.Menu, Text = Describe(s), Waiting = s.State == State.Waiting });
 
             long last;
             alerted.TryGetValue(s.Id, out last);
             if (s.AlertAt <= last) continue;
             alerted[s.Id] = s.AlertAt;
-            if (started && enabled) outbox.Add(name, s.Reason, SendText ? s.Text : "", now);
+            if (started && enabled) outbox.Add(label.Full, s.Reason, SendText ? s.Text : "", now);
         }
         started = true;
         return rows;
     }
 
-    // The project's name, numbered if another session has it.
-    static string Free(string project, HashSet<string> used)
+    static string Source(Session s) { return s.Name != "" ? s.Name : Names.Project(s.Project); }
+
+    // Numbered if another session has the same, or looks the same in the menu. The number is never cut off.
+    static Label Free(string source, HashSet<string> used, HashSet<string> usedInMenu)
     {
         for (int i = 1; ; i++)
         {
             string number = i == 1 ? "" : " (" + i + ")";
-            string name = Names.Clean(project, Names.ProjectLength - number.Length) + number;
-            if (used.Add(name)) return name;
+            string full = Names.Clean(source, Names.LabelLength - number.Length) + number;
+            string menu = Names.Cut(source, Names.MenuLength - number.Length, 10) + number;
+            if (used.Contains(full) || usedInMenu.Contains(menu)) continue;
+            used.Add(full);
+            usedInMenu.Add(menu);
+            return new Label { Source = source, Full = full, Menu = menu };
         }
     }
 

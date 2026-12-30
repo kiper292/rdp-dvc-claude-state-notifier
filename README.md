@@ -43,7 +43,8 @@ Click the icon to see every Claude Code session and its state, to send a test me
 | 💬 `needs your input` | the request |
 | 🚨 `stopped by an API error` | the error |
 
-Titles start with the name of the mstsc connection and the folder where the Claude session was started.
+Titles start with the name of the mstsc connection and the name of the Claude session, or the folder where it
+was started if you have not named it, see [Name](#name).
 Replies, questions and plans keep their line breaks and are shown as Markdown where ntfy supports it: in the
 Android app and the web app. The iPhone app shows the plain text.
 
@@ -118,6 +119,14 @@ Messages start with the name of the connection in the mstsc window title: the na
 the address you typed. If it cannot be read, they start with `remote`. To use another name, write it into the first line of `%LOCALAPPDATA%\claude-notifier\name.txt`
 on the remote PC and restart the tray program.
 
+Then comes the name of the Claude session, if you gave it one with `/rename` or `claude --name`, or a hook did.
+A new name shows from your next prompt on. The titles that Claude Code gives to sessions by itself do not reach
+the hooks, so without a name of your own a session is shown by its folder. If two sessions would look the same in the
+tray menu, the later one gets `(2)`, there and on the phone. The name or folder is cut to 40 characters in the tray
+menu, and to 100 in the title on the phone.
+
+Names were tested with Claude Code 2.1.358. If an older version does not pass them on, the folder is shown.
+
 ### Settings
 
 On the remote PC, `claude-notifier.json` next to `claude-notifier.exe` holds the two ticks of the tray menu:
@@ -154,7 +163,7 @@ the messages go, and a line for each kind of message:
 | `server` | the address of the ntfy server, with `https://` or `http://` |
 | `topic` | the ntfy topic: 1 to 64 letters, digits, `-` or `_` |
 | `send` | `false` turns this kind of message off |
-| `words` | what the title says after the connection and the folder |
+| `words` | what the title says after the connection and the session |
 | `emoji` | an [emoji short code](https://docs.ntfy.sh/emojis/), or empty for none |
 | `priority` | 1 to 5: how urgently the phone tells you. 3 is normal, 1 and 2 are silent, 5 is urgent |
 | `length` | the most characters of Claude's text, 20 to 3000. Longer text is cut and ends in `…`. ntfy also has a limit in bytes, so Cyrillic text ends at about 1750 |
@@ -179,6 +188,8 @@ brings. Your own values stay. A file with a mistake is left as it is.
 - **Main PC:** close all mstsc windows and wait until `claude-notifier-plugin.exe` is gone from Task Manager, a
   little over a minute. Until then Windows locks the file. Then replace it; `claude-notifier-plugin.json` can stay.
   If you move it, take `claude-notifier-plugin.json` along and run `.\claude-notifier-plugin.exe register` in the new folder.
+- **From 1.2.3 or older:** replace the program on both PCs. An older `claude-notifier-plugin.exe` still works, but cuts
+  the names of sessions at 40 characters, also a `(2)` at their end.
 - **From 1.2.1 or older:** the settings file was called `plugin.json` then. Rename it to
   `claude-notifier-plugin.json` before you connect again. On the remote PC, set the two ticks in the tray menu again.
 - **From 1.2.0 or older:** the program was called `plugin.exe` then. Put `claude-notifier-plugin.exe` next to
@@ -219,14 +230,16 @@ brings. Your own values stay. A file with a mistake is left as it is.
 
 - ntfy.sh is a public service. Use a topic nobody can guess, or your own server.
 - `claude-notifier-plugin.json` holds the topic. Take it out before you show the file to anyone.
-- Each message holds the connection's name, a folder name and up to 1000 characters of Claude's own text
+- Each message holds the connection's name, the session's name or folder, and up to 1000 characters of Claude's own text
   (`length` in `claude-notifier-plugin.json`),
   which can include code or file names. Untick `Send Claude's text` in the tray menu to leave the text out,
-  and use `name.txt` to hide a real server name.
+  and use `name.txt` to hide a real server name. The session's name or folder is always sent.
+  Claude Code makes a name up from the conversation if you type `/rename` without one: that is sent too.
 - Pictures in Claude's text become links, so that the phone does not load anything by itself.
 - The channel is a way out of the remote PC. If that PC is isolated on purpose, ask whoever is
   responsible for it first.
-- The plugin accepts only known kinds of messages, and cuts names to 40 characters and texts to `length`. Any
+- The plugin accepts only known kinds of messages, and cuts the connection's name to 40
+  characters, the session's to 100 and texts to `length`. Any
   program in the same remote session can still use the channel to send short texts to your topic.
 - Nothing can be sent from the main PC to Claude: the plugin only answers with confirmations.
 
@@ -237,7 +250,7 @@ The channel is called `claude-notifier`. Each write is one message in UTF-8, wit
 | Direction | Message | Meaning |
 |---|---|---|
 | to main PC | `hello`, `1`, sender id, name | first message on every new channel |
-| to main PC | `alert`, id, project, reason, text | something for the phone; the text may be empty |
+| to main PC | `alert`, id, project, reason, text | something for the phone; `project` is the session's name or its folder; the text may be empty |
 | both | `beat` | sent by the remote PC every 10 seconds, and answered |
 | to remote PC | `ack`, id | ntfy has accepted this message |
 

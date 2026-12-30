@@ -182,6 +182,14 @@ static partial class Tests
         r.Drain();
         Check("relay: names are cut and cleaned", r.AllPosted == new string('n', 40) + " / qt5: finished");
 
+        var p = new Rig();
+        p.Hello();
+        p.Send("alert\tA\t" + new string('p', 100) + "\tfinished\t");
+        p.Send("alert\tB\t" + new string('q', 101) + "\tfinished\t");
+        p.Drain();
+        Check("relay: the session has up to 100 characters", p.AllPosted ==
+            "server1 / " + new string('p', 100) + ": finished|server1 / " + new string('q', 100) + ": finished");
+
         r = new Rig();
         r.Hello("");
         r.Send(Alert);
